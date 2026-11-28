@@ -67,14 +67,20 @@ fn decide(policies: &[Policy], req: &Request) -> Option<Action> {
         .map(|p| p.action)
 }
 
+/// The reply for `block` and `filter`. The EDE goes in an OPT record only
+/// if the request has one (RFC 6891 section 7), with the request's DO bit;
+/// CoreDNS 1.15.0 always added one with DO set (fixed in CoreDNS #8749,
+/// after v1.15.0).
 async fn reply_ede(w: &mut dyn ResponseWriter, req: &Request, rcode: ResponseCode, info: u16) -> HandlerResult {
     let mut m = req.error_reply(rcode);
-    let mut e = Edns::new();
-    e.set_max_payload(4096);
-    e.set_dnssec_ok(true);
-    e.options_mut()
-        .insert(EdnsOption::Unknown(EDE, info.to_be_bytes().to_vec()));
-    m.edns = Some(e);
+    if req.msg.edns.is_some() {
+        let mut e = Edns::new();
+        e.set_max_payload(4096);
+        e.set_dnssec_ok(req.do_bit());
+        e.options_mut()
+            .insert(EdnsOption::Unknown(EDE, info.to_be_bytes().to_vec()));
+        m.edns = Some(e);
+    }
     w.write_msg(m)
         .await
         .map_err(|e| PluginError::servfail("acl", e.to_string()))?;
@@ -245,8 +251,16 @@ mod tests {
         (cfg.plugins[0].1)(reply(|r| r.reply()))
     }
 
+    fn with_edns(mut req: Request, dnssec_ok: bool) -> Request {
+        let mut e = Edns::new();
+        e.set_max_payload(1232);
+        e.set_dnssec_ok(dnssec_ok);
+        req.msg.edns = Some(e);
+        req
+    }
+
     async fn ask(h: &Arc<dyn Handler>, qtype: RecordType, from: &str) -> Option<(ResponseCode, Option<u16>)> {
-        let (_, w) = serve(h.as_ref(), &query("www.example.org.", qtype, from)).await;
+        let (_, w) = serve(h.as_ref(), &with_edns(query("www.example.org.", qtype, from), false)).await;
         let m = w.msgs.first()?;
         let ede = m.edns.as_ref().and_then(|e| match e.option(EDE.into()) {
             Some(EdnsOption::Unknown(_, d)) => Some(u16::from_be_bytes([d[0], d[1]])),
@@ -278,6 +292,24 @@ mod tests {
             ask(&h, RecordType::MX, "172.16.0.1:53").await,
             Some((ResponseCode::NoError, None))
         );
+    }
+
+    // acl_test.go: TestACLResponseEDNS (CoreDNS #8749, after v1.15.0)
+    #[tokio::test]
+    async fn response_edns() {
+        for action in ["block", "filter"] {
+            let h = handler(&format!("acl example.org {{\n {action} net 192.168.0.0/16\n}}"));
+            for (edns, dnssec_ok) in [(false, false), (true, false), (true, true)] {
+                let mut req = query("www.example.org.", RecordType::A, "192.168.0.2:53");
+                if edns {
+                    req = with_edns(req, dnssec_ok);
+                }
+                let (_, w) = serve(h.as_ref(), &req).await;
+                let m = w.msg().unwrap();
+                let got = m.edns.as_ref().map(|e| e.flags().dnssec_ok);
+                assert_eq!(got, edns.then_some(dnssec_ok), "{action} edns={edns} do={dnssec_ok}");
+            }
+        }
     }
 
     #[test]

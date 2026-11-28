@@ -69,9 +69,15 @@ pub async fn acl(r: &mut Run) {
         } else {
             format!("{ip}:40212")
         };
-        let served = s
-            .serve_from(question(str_of(&a["domain"]), u16_of(&a["qtype"])), &remote)
-            .await;
+        // the EDE travels in an OPT record, which acl adds only when the
+        // query has one (CoreDNS #8749, after v1.15.0, whose test sends
+        // these rows with EDNS; 1.15.0's sends them without)
+        let want_ede = u16_of(&v["wantExtendedErrorCode"]);
+        let mut q = question(str_of(&a["domain"]), u16_of(&a["qtype"]));
+        if want_ede != 0 {
+            set_edns(&mut q, 4096, false);
+        }
+        let served = s.serve_from(q, &remote).await;
         let res = (|| {
             // testResponseWriter: Rcode stays 0 if nothing is written
             let rcode = served.written().map_or(0, |m| u16::from(m.metadata.response_code));
@@ -81,7 +87,6 @@ pub async fn acl(r: &mut Run) {
             if v["expectNoResponse"].as_bool() == Some(true) && served.wrote {
                 return Err("responded to client when not expected".into());
             }
-            let want_ede = u16_of(&v["wantExtendedErrorCode"]);
             if want_ede != 0 {
                 let got = served.written().and_then(ede);
                 if got != Some(want_ede) {
