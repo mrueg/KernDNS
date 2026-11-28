@@ -97,7 +97,10 @@ pub struct Item {
     /// `serve_stale_policy prefer_positive`: the answer this success-cache
     /// entry replaced when the new response doesn't answer the question.
     last_known_good: Option<Arc<Item>>,
-    orig_ttl: u32,
+    /// The lifetime: whole seconds, except for SERVFAIL, whose lifetime
+    /// comes from `servfail` and keeps its fraction (CoreDNS #8756, after
+    /// v1.15.0; 1.15.0 cut it to seconds, so `servfail 500ms` never hit).
+    orig_ttl: Duration,
     stored: Instant,
     freq: Mutex<(Instant, u32)>,
     /// A refresh (prefetch, stale refresh or verify) is in flight.
@@ -128,12 +131,21 @@ impl Item {
                 .collect(),
             answering: answers_question(m),
             last_known_good: None,
-            orig_ttl: d.as_secs() as u32,
+            orig_ttl: if m.metadata.response_code == ResponseCode::ServFail {
+                d
+            } else {
+                Duration::from_secs(d.as_secs())
+            },
             stored: now,
             freq: Mutex::new((now, 0)),
             refreshing: AtomicBool::new(false),
             retry_after: AtomicU64::new(0),
         }
+    }
+
+    /// The original TTL in whole seconds.
+    fn orig_ttl_secs(&self) -> u32 {
+        self.orig_ttl.as_secs() as u32
     }
 
     /// Remaining TTL in seconds (negative once expired).
@@ -143,7 +155,19 @@ impl Item {
         } else {
             -((self.stored - now).as_secs() as i64)
         };
-        self.orig_ttl as i64 - elapsed
+        i64::from(self.orig_ttl_secs()) - elapsed
+    }
+
+    /// `withinLifetime`: fresh, or expired for less than `stale_up_to`.
+    /// A SERVFAIL's lifetime counts with sub-second precision, other
+    /// responses age by whole-second TTLs.
+    fn within_lifetime(&self, now: Instant, stale_up_to: Duration) -> bool {
+        if self.rcode == ResponseCode::ServFail {
+            let end = self.stored + self.orig_ttl;
+            return now < end || (!stale_up_to.is_zero() && now - end < stale_up_to);
+        }
+        let ttl = self.ttl(now);
+        ttl > 0 || (!stale_up_to.is_zero() && -ttl < stale_up_to.as_secs() as i64)
     }
 
     fn matches(&self, req: &Request) -> bool {
@@ -412,8 +436,7 @@ impl CacheCore {
 
     /// Fresh, or expired for less than the `serve_stale` duration.
     fn within_stale(&self, i: &Item, now: Instant) -> bool {
-        let ttl = i.ttl(now);
-        ttl > 0 || (!self.stale_up_to.is_zero() && -ttl < self.stale_up_to.as_secs() as i64)
+        i.within_lifetime(now, self.stale_up_to)
     }
 
     fn usable(&self, i: &Item, req: &Request, now: Instant) -> bool {
@@ -469,7 +492,7 @@ impl CacheCore {
             return false;
         }
         i.update_freq(self.prefetch_window, now);
-        let threshold = ((self.percentage as f64 / 100.0) * i.orig_ttl as f64).ceil() as i64;
+        let threshold = ((self.percentage as f64 / 100.0) * f64::from(i.orig_ttl_secs())).ceil() as i64;
         i.hits() >= self.prefetch && i.ttl(now) <= threshold
     }
 
@@ -1045,7 +1068,7 @@ impl Cache {
         let msg = match (fresh, last) {
             (Some(i), _) => {
                 let ttl = if core.keepttl {
-                    i.orig_ttl
+                    i.orig_ttl_secs()
                 } else {
                     i.ttl(core.clock.now()).max(0) as u32
                 };
@@ -1104,7 +1127,7 @@ impl Handler for Cache {
         };
 
         let ttl = item.ttl(now);
-        let stale = ttl <= 0;
+        let stale = !item.within_lifetime(now, Duration::ZERO);
         if stale {
             if core.verify_stale {
                 let recheck = core.stale_recheck;
@@ -1142,11 +1165,11 @@ impl Handler for Cache {
         let out_ttl = if stale && core.stale_ttl > 0 {
             core.stale_ttl
         } else if core.keepttl {
-            item.orig_ttl
+            item.orig_ttl_secs()
         } else if stale {
             0
         } else {
-            ttl as u32
+            ttl.max(0) as u32
         };
         let resp = item.to_msg(req, out_ttl, do_bit, ad);
         w.write_msg(resp)
