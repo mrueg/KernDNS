@@ -546,6 +546,7 @@ strings) are not repeated.
 | `forward` | the bootstrap lookup of a hostname upstream through `resolver` took a truncated UDP answer as it was (no addresses, or only some); now it asks the same resolver again over TCP and uses that answer, and a failed or still truncated TCP answer gives no addresses | done, follows CoreDNS #8778 (after v1.15.0) |
 | `hosts`, `kubernetes`, `k8s_external` (reverse lookups) | an `ip6.arpa` name with a `+` as its last nibble was read as an address: the nibbles were parsed with `u128::from_str_radix`, which takes a leading sign. Every label must now be one hex digit | done, follows CoreDNS #8712 (after v1.15.0), which rejects malformed `ip6.arpa` names |
 | `rewrite` | `edns0 ... revert` didn't revert when the response had no records: CoreDNS keeps the OPT record in the additional section, so its per-record revert also runs for the OPT record itself (with an upstream that echoes the request's options, the rewritten option reached the client) | done |
+| `rewrite` | `answer value` rewrites DNAME targets too (`getRecordValueForRewrite`) | done |
 
 ## Kubernetes plugin port (M2)
 

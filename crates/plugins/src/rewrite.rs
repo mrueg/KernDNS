@@ -27,6 +27,8 @@ use kerndns_core::{
 };
 use regex::Regex;
 
+use crate::file::zonefile::{dname_rdata, dname_target};
+
 const MAX_REGEXP_LEN: usize = 10000;
 const MAX_CNAME_REWRITE_DEPTH: u8 = 8;
 
@@ -96,7 +98,7 @@ fn rewrite_name(n: &mut Name, rw: &StrRewriter) {
 }
 
 /// `getRecordValueForRewrite`/`setRewrittenRecordValue`: the name a record
-/// points at.
+/// points at. DNAME targets are handled by the caller (raw rdata).
 fn value_mut(r: &mut Record) -> Option<&mut Name> {
     match &mut r.data {
         RData::SRV(s) => Some(&mut s.target),
@@ -152,6 +154,15 @@ impl RespRule {
             RespRule::Value(rw) => {
                 if let Some(v) = value_mut(rr) {
                     rewrite_name(v, rw);
+                } else if let Some(mut target) = dname_target(rr) {
+                    // DNAME rdata is the target's wire form (no typed rdata)
+                    let old = target.clone();
+                    rewrite_name(&mut target, rw);
+                    if target != old
+                        && let Ok(d) = dname_rdata(&target)
+                    {
+                        rr.data = d;
+                    }
                 }
             }
             RespRule::Ttl(min, max) => {
@@ -1592,6 +1603,23 @@ mod tests {
             e.option(EdnsCode::from(0xffee)),
             Some(&EdnsOption::Unknown(0xffee, b"old".to_vec()))
         );
+    }
+
+    /// `answer value` rewrites DNAME targets too (`getRecordValueForRewrite`).
+    #[tokio::test]
+    async fn answer_value_rewrites_dname() {
+        let h = rewrite_of(
+            &["name exact x.example. x.internal. answer value internal.test. example.test."],
+            reply(|r| {
+                let mut m = r.reply();
+                let d = crate::file::zonefile::new_rr("x.internal. 300 IN DNAME internal.test.");
+                m.answers.push(d.unwrap().unwrap());
+                m
+            }),
+        );
+        let (_, w) = serve(&h, &query("x.example.", RecordType::A, "10.0.0.1:53")).await;
+        let got = dname_target(&w.msgs[0].answers[0]).map(|n| name_str(&n));
+        assert_eq!(got.as_deref(), Some("example.test."));
     }
 
     /// `revert` also applies to a response without records: CoreDNS reverts
