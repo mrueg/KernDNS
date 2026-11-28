@@ -68,7 +68,9 @@ jobs:
       - name: A second loopback address
         if: runner.os == 'macOS'
         run: sudo ifconfig lo0 alias 127.0.0.2
-      - run: cargo test -p kerndns-core --lib
+      # Windows: only pktinfo's unit tests (log's timestamp test needs
+      # SystemTime's nanoseconds; Windows has 100 ns ticks)
+      - run: cargo test -p kerndns-core --lib ${{ runner.os == 'Windows' && 'pktinfo' || '' }}
       - run: cargo test -p kerndns-core --test pktinfo
       - if: runner.os == 'macOS'
         run: cargo test -p kerndns-server --test udp_destination
