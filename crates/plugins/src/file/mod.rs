@@ -129,8 +129,10 @@ fn file_parse(c: &mut Controller<'_>, registry: &TransferRegistry) -> Result<(Zo
         let mut parsed: Vec<(String, ZoneData)> = Vec::new();
         for o in &origins {
             let origin = Name::from_ascii(o).map_err(|e| c.errf(format!("invalid zone {o}: {e}")))?;
+            // a new zone: no serial to compare with, so serial 0 loads too
+            // (CoreDNS #8774, after v1.15.0)
             let data = match &content {
-                Some(text) => zone::parse(text, &origin, &file_name, 0).map_err(|e| match e {
+                Some(text) => zone::parse(text, &origin, &file_name, -1).map_err(|e| match e {
                     LoadError::NoChange { .. } => SetupError::new("file", e),
                     LoadError::Other(m) => SetupError::new("file", m),
                 })?,
@@ -336,7 +338,7 @@ impl Handler for File {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{TempDir, run_setup};
+    use crate::testutil::{TempDir, run_setup, with_controller};
 
     /// Found by `fuzz/` (corefile target, LeakSanitizer): each zone held
     /// the block's transfer registry, which holds the zones as a transfer
@@ -359,5 +361,32 @@ mod tests {
             src.upgrade().is_none(),
             "the zones and the transfer registry form a cycle"
         );
+    }
+
+    // setup_test.go: TestFileParseSerial (CoreDNS #8774, after v1.15.0):
+    // the first load takes any serial, 0 included
+    #[test]
+    fn file_parse_serial() {
+        use zone::tests::{DB_RELATIVE, serial_and_address};
+        for serial in [0u32, 1, u32::MAX] {
+            for mtime in [false, true] {
+                let dir = TempDir::new(&format!("file-serial-{serial}-{mtime}"));
+                let p = dir.write(
+                    "db.example.org",
+                    &DB_RELATIVE.replacen(" 3 3600", &format!(" {serial} 3600"), 1),
+                );
+                let mut corefile = format!("file {} example.org.", p.display());
+                if mtime {
+                    corefile += " {\n reload_by_mtime\n}";
+                }
+                let (zones, _) = with_controller("file", &corefile, |c| file_parse(c, &TransferRegistry::default()))
+                    .unwrap_or_else(|e| panic!("initial zone with serial {serial}: {e}"));
+                assert_eq!(
+                    serial_and_address(&zones.z["example.org."]),
+                    (Some(serial), Some("192.0.2.1".into())),
+                    "serial={serial} mtime={mtime}"
+                );
+            }
+        }
     }
 }

@@ -508,6 +508,7 @@ strings) are not repeated.
 | `erratic` | readiness is per plugin name, not per server block | not done: only visible with `erratic` in several blocks |
 | `header` | several `header` blocks in one server block: only the first block with rules was applied, the others were accepted and ignored; now their rules are combined in order (a later rule for the same flag wins) | done, follows CoreDNS #8746 (after v1.15.0) |
 | `file`, `auto`, `secondary` | AXFR/IXFR of an expired zone (a secondary whose primaries stopped answering past the SOA expire) still sent the stale records; now the source reports not authoritative, so `transfer` tries the next source or answers NOTAUTH | done, follows CoreDNS #8776 (after v1.15.0) |
+| `file`, `auto` | a zone file with SOA serial 0 failed `file`'s startup (`auto` skipped it), and `reload_by_mtime` skipped newer files that still had serial 0: the first load compared the serial with a placeholder 0. Now the first load and mtime reloads take any serial; serial reloads still need a changed serial. `dynupdate`'s seed zone (read without a serial check in CoreDNS) loads with serial 0 too | done, follows CoreDNS #8774 (after v1.15.0) |
 
 ## Kubernetes plugin port (M2)
 

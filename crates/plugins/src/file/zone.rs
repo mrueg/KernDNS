@@ -509,7 +509,9 @@ impl Zone {
                 return;
             }
             new_mtime = m;
-            serial = 0;
+            // force the reload, also of a zone with serial 0 (CoreDNS
+            // #8774, after v1.15.0)
+            serial = -1;
         }
         let text = match tokio::fs::read_to_string(&path).await {
             Ok(t) => t,
@@ -553,7 +555,7 @@ fn fqdn(mut n: Name) -> Name {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn n(s: &str) -> Name {
@@ -576,6 +578,80 @@ mod tests {
         for (q, i, want, shot) in cases {
             let (got, s) = z.name_from_right(&n(q), i);
             assert_eq!((got.to_ascii(), s), (want.to_string(), shot), "{q} {i}");
+        }
+    }
+
+    /// `dbRelative` from setup_test.go.
+    pub(crate) const DB_RELATIVE: &str = "@ 500 IN SOA ns.example. hostmaster.example. 3 3600 600 86400 300
+@ 500 IN NS ns.example.
+foo 500 IN A 192.0.2.1
+";
+
+    /// The SOA serial and foo's address, like `checkSerialZone`.
+    pub(crate) fn serial_and_address(z: &Zone) -> (Option<u32>, Option<String>) {
+        let data = z.snapshot();
+        let a = data
+            .tree
+            .search(&Name::from_ascii("foo.example.org.").unwrap())
+            .and_then(|e| {
+                e.all()
+                    .find_map(|r| matches!(r.data, RData::A(_)).then(|| r.data.to_string()))
+            });
+        (data.apex.serial(), a)
+    }
+
+    // reload_test.go: TestZoneReloadSerialZero (CoreDNS #8774, after
+    // v1.15.0): a reload by mtime takes a zone with serial 0, and also a
+    // changed one that keeps serial 0; a reload by serial doesn't take
+    // the second
+    #[tokio::test]
+    async fn reload_serial_zero() {
+        for by_mtime in [false, true] {
+            let dir = crate::testutil::TempDir::new(&format!("file-serial-zero-{by_mtime}"));
+            let mut mtime = SystemTime::now() - Duration::from_secs(3600);
+            let mut write = |contents: &str| {
+                let p = dir.write("db.example.org", contents);
+                mtime += Duration::from_secs(1);
+                std::fs::File::options()
+                    .write(true)
+                    .open(&p)
+                    .unwrap()
+                    .set_modified(mtime)
+                    .unwrap();
+                p
+            };
+            let initial = DB_RELATIVE.replacen(" 3 3600", " 1 3600", 1);
+            let zero = DB_RELATIVE
+                .replacen(" 3 3600", " 0 3600", 1)
+                .replacen("192.0.2.1", "192.0.2.2", 1);
+            let changed = zero.replacen("192.0.2.2", "192.0.2.3", 1);
+            let path = write(&initial);
+            let origin = n("example.org.");
+            let data = parse(&initial, &origin, &path, -1).unwrap();
+            let mut z = Zone::new(origin, path.clone(), data);
+            z.reload_by_mtime = by_mtime;
+            z.set_mtime(std::fs::metadata(&path).unwrap().modified().ok());
+
+            let unchanged = if by_mtime { "192.0.2.3" } else { "192.0.2.2" };
+            for (contents, serial, address) in [
+                (format!("{zero}bar IN A invalid\n"), 1, "192.0.2.1"),
+                (zero.clone(), 0, "192.0.2.2"),
+                (format!("{changed}bar IN A invalid\n"), 0, "192.0.2.2"),
+                (changed.clone(), 0, unchanged),
+                (
+                    changed.replacen(" 0 3600", " 4294967295 3600", 1),
+                    u32::MAX,
+                    "192.0.2.3",
+                ),
+            ] {
+                write(&contents);
+                z.reload_once().await;
+                assert_eq!(
+                    serial_and_address(&z),
+                    (Some(serial), Some(address.to_string())),
+                    "mtime={by_mtime} {contents}"
+                );
+            }
         }
     }
 

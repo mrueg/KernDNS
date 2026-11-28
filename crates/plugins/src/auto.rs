@@ -167,8 +167,9 @@ impl Auto {
                     return;
                 }
             };
-            // serial 0: a new zone
-            let data = match zone::parse(&text, &name, path, 0) {
+            // a new zone: no serial to compare with, so serial 0 loads too
+            // (CoreDNS #8774, after v1.15.0)
+            let data = match zone::parse(&text, &name, path, -1) {
                 Ok(d) => d,
                 Err(e) => {
                     warn(format!("Parse zone `{origin}': {e}"));
@@ -892,6 +893,24 @@ www IN A 127.0.0.1
         a.walk();
         for name in ["example.com.", "example.org."] {
             assert!(a.zone(name).is_some(), "{name} should have been added");
+        }
+    }
+
+    // walk_test.go: TestWalkSerial (CoreDNS #8774, after v1.15.0)
+    #[test]
+    fn walk_serial() {
+        for serial in [0u32, 1, u32::MAX] {
+            let t = TempDir::new();
+            let contents = ZONE_CONTENT.replacen("2016082534", &serial.to_string(), 1);
+            std::fs::write(t.path().join("db.example.org"), contents).unwrap();
+            let a = auto_for(t.path(), r"db\.(.*)");
+            a.walk();
+            let z = a
+                .zone("example.org.")
+                .unwrap_or_else(|| panic!("serial {serial}: zone not loaded"));
+            let data = z.snapshot();
+            assert_eq!(data.apex.serial(), Some(serial));
+            assert!(data.tree.elems().any(|e| e.name().to_ascii() == "www.example.org."));
         }
     }
 
