@@ -16,6 +16,15 @@ rustls.workspace = true
 rand.workspace = true
 ipnet.workspace = true
 
-# Linux: IP_PKTINFO for UDP replies; unix: localtime_r for JSON log timestamps
+# unix: IP_PKTINFO and friends for UDP replies, localtime_r for JSON log
+# timestamps
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+# Windows: WSARecvMsg/WSASendMsg for UDP replies
+[target.'cfg(windows)'.dependencies]
+socket2.workspace = true
+windows-sys.workspace = true
+
+[dev-dependencies]
+socket2.workspace = true

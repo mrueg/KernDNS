@@ -26,6 +26,9 @@ futures-util = "0.3"
 arc-swap = "1"
 libc = "0.2"
 socket2 = { version = "0.6", features = ["all"] }
+# Winsock: WSARecvMsg/WSASendMsg for UDP packet info (kerndns-core); the
+# version mio and socket2 use
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
 sha2 = "0.11"
 # DNSSEC signing; the same ring that hickory-proto (dnssec-ring) and rustls use
 ring = "0.17"
