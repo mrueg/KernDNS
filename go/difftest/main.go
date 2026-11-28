@@ -33,8 +33,16 @@ func main() {
 	queryFile := flag.String("queries", "", "file with 'name type' lines to send instead of zone-derived queries")
 	ignoreSerial := flag.Bool("ignore-soa-serial", false, "compare SOA records without their serial")
 	dnssecKey := flag.String("dnssec-key", "", "DNSKEY file: compare RRSIGs without signature and times, and verify every RRSIG of both servers with this key")
+	allowFile := flag.String("allow-subset", "", "file with 'name type # reason' lines (with -queries): for these, B may answer a subset of A's answer records, without repeats, if all else is equal")
 	flag.Parse()
 	normalizeSerial = *ignoreSerial
+	if *allowFile != "" {
+		var err error
+		if allowSubset, err = readAllow(*allowFile); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
 	if *dnssecKey != "" {
 		f, err := os.Open(*dnssecKey)
 		if err != nil {
@@ -135,6 +143,59 @@ func main() {
 }
 
 var normalizeSerial bool
+
+// allowSubset holds the "name type" queries (lower case) where B may
+// leave out answer records A has: a deliberate deviation from the
+// reference, listed with its reason in the allow file.
+var allowSubset map[string]bool
+
+func readAllow(path string) (map[string]bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	allow := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) != 2 {
+			return nil, fmt.Errorf("%s: want 'name type # reason': %q", path, line)
+		}
+		allow[allowKey(f[0], f[1])] = true
+	}
+	return allow, nil
+}
+
+func allowKey(name, qtype string) string {
+	return strings.ToLower(dns.Fqdn(name)) + " " + strings.ToUpper(qtype)
+}
+
+// answerSubset reports whether b differs from a only in leaving out
+// answer records: every record of b is in a, none twice, and the rcode,
+// flags and other sections are the same.
+func answerSubset(a, b *dns.Msg) bool {
+	sa, sb := summary(a), summary(b)
+	for _, k := range []string{"rcode", "flags", "ns", "extra"} {
+		if strings.Join(sa[k], "\n") != strings.Join(sb[k], "\n") {
+			return false
+		}
+	}
+	inA := map[string]bool{}
+	for _, rr := range sa["ans"] {
+		inA[rr] = true
+	}
+	seen := map[string]bool{}
+	for _, rr := range sb["ans"] {
+		if !inA[rr] || seen[rr] {
+			return false
+		}
+		seen[rr] = true
+	}
+	return true
+}
 
 // verifyKey, if set, signs both servers' answers: RRSIGs are compared
 // without their signature and validity times (randomized ECDSA and
@@ -237,7 +298,7 @@ func runQueries(a, b, path string, maxDiffs int) int {
 		return 2
 	}
 	c := &dns.Client{Timeout: 2 * time.Second}
-	total, diffs := 0, 0
+	total, diffs, allowed := 0, 0, 0
 	// what server A answered, so "no differences" can't hide two servers
 	// that fail the same way
 	rcodes := map[string]int{}
@@ -265,6 +326,10 @@ func runQueries(a, b, path string, maxDiffs int) int {
 				}
 			}
 			if d := compare(ra, errA, rb, errB); d != "" {
+				if allowSubset[allowKey(f[0], f[1])] && errA == nil && errB == nil && answerSubset(ra, rb) {
+					allowed++
+					continue
+				}
 				diffs++
 				if diffs <= maxDiffs {
 					fmt.Printf("DIFF %s %s do=%v\n%s\n", f[0], f[1], do, d)
@@ -278,7 +343,11 @@ func runQueries(a, b, path string, maxDiffs int) int {
 	}
 	sort.Strings(rc)
 	fmt.Printf("answers from A: %d with records; %s\n", withAnswers, strings.Join(rc, ", "))
-	fmt.Printf("%d queries, %d differences\n", total, diffs)
+	if allowed > 0 {
+		fmt.Printf("%d queries, %d differences, %d allowed (B answers a subset of A)\n", total, diffs, allowed)
+	} else {
+		fmt.Printf("%d queries, %d differences\n", total, diffs)
+	}
 	if diffs > 0 {
 		return 1
 	}

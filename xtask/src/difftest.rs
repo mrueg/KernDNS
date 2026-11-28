@@ -797,6 +797,35 @@ fn etcd_queries(records: &[EtcdRecord], zones: &[&str], extra: &str) -> String {
 /// `cargo xtask etcd-difftest`: CoreDNS's etcd (Go) and KernDNS's (Rust,
 /// or Go through the bridge with `--bridge`) against the same throwaway
 /// etcd: the benchmark's 500 services plus [`etcd_rich_records`].
+/// Queries where KernDNS may answer a subset of CoreDNS v1.15.0's answer
+/// records (difftest's `-allow-subset`), each with the reason.
+///
+/// All of them are CNAME chases from wildcards and apex names whose
+/// services point at the same targets: v1.15.0 chases a target again for
+/// every service (and every in-zone path) that leads to it, repeating the
+/// CNAME and its data, while KernDNS, like CoreDNS after v1.15.0
+/// (`cnames.first` in `backend_lookup.go`), chases each target once per
+/// lookup. CoreDNS master answers these queries as KernDNS does.
+const ETCD_ALLOW_SUBSET: &[(&str, &str, &str)] = {
+    const ONCE: &str = "a CNAME target is chased once per lookup, as in CoreDNS after v1.15.0";
+    &[
+        ("other.test.", "A", ONCE),
+        ("other.test.", "AAAA", ONCE),
+        ("other.test.", "TXT", ONCE),
+        ("*.other.test.", "A", ONCE),
+        ("*.other.test.", "AAAA", ONCE),
+        ("*.other.test.", "TXT", ONCE),
+        ("a.any.other.test.", "A", ONCE),
+        ("mx3.other.test.", "A", ONCE),
+        ("*.mx3.other.test.", "A", ONCE),
+        ("*.cname.test.", "A", ONCE),
+        ("*.cname.test.", "TXT", ONCE),
+        ("*.long.cname.test.", "A", ONCE),
+        ("*.region2.cname.test.", "A", ONCE),
+        ("*.region3.cname.test.", "TXT", ONCE),
+    ]
+};
+
 pub fn etcd(args: &[String]) -> Result<()> {
     let mut show = "10".to_string();
     let mut bridge = false;
@@ -885,6 +914,16 @@ pub fn etcd(args: &[String]) -> Result<()> {
     let queries = work.join("queries.txt");
     eprintln!("{} query names/types", qs.lines().count());
     fs::write(&queries, qs)?;
+    // the Rust port's deviation; the bridge runs v1.15.0's Go chase
+    let allow = work.join("allow-subset.txt");
+    let allowed = if bridge { &[][..] } else { ETCD_ALLOW_SUBSET };
+    fs::write(
+        &allow,
+        allowed
+            .iter()
+            .map(|(name, qtype, why)| format!("{name} {qtype} # {why}\n"))
+            .collect::<String>(),
+    )?;
     let hosts = work.join("hosts");
     fs::write(
         &hosts,
@@ -942,8 +981,10 @@ pub fn etcd(args: &[String]) -> Result<()> {
                 "-ignore-soa-serial",
                 "-show",
                 &show,
-                "-queries",
+                "-allow-subset",
             ])
+            .arg(&allow)
+            .arg("-queries")
             .arg(&queries)
             .output()?;
         let text = String::from_utf8_lossy(&out.stdout);
