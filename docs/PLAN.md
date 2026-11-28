@@ -516,6 +516,7 @@ strings) are not repeated.
 | `sign` | each key got a SHA-1 and a SHA-256 CDS; SHA-1 DS digests are deprecated (RFC 8624), so only the SHA-256 CDS is published | done, follows CoreDNS #8787 (after v1.15.0) |
 | `cache` | a cached SERVFAIL's lifetime (`servfail DURATION`) was cut to whole seconds: `servfail 500ms` expired at once and `1.5s` after one second. Now SERVFAIL entries (written, or from a backend error) keep the exact lifetime for freshness and stale serving; TTLs on the wire and other responses still count whole seconds | done, follows CoreDNS #8756 (after v1.15.0) |
 | `forward` | the bootstrap lookup of a hostname upstream through `resolver` took a truncated UDP answer as it was (no addresses, or only some); now it asks the same resolver again over TCP and uses that answer, and a failed or still truncated TCP answer gives no addresses | done, follows CoreDNS #8778 (after v1.15.0) |
+| `hosts`, `kubernetes`, `k8s_external` (reverse lookups) | an `ip6.arpa` name with a `+` as its last nibble was read as an address: the nibbles were parsed with `u128::from_str_radix`, which takes a leading sign. Every label must now be one hex digit | done, follows CoreDNS #8712 (after v1.15.0), which rejects malformed `ip6.arpa` names |
 
 ## Kubernetes plugin port (M2)
 
