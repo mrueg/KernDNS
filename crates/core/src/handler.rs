@@ -83,6 +83,9 @@ pub struct Context {
     /// Kept apart from `loop_count`, which `file` and `rewrite` count on
     /// their own; see [`crate::upstream::MAX_DEPTH`].
     pub lookup_depth: u8,
+    /// The CNAME chase of a backend (`etcd`, `kubernetes`) this request
+    /// is a nested lookup of.
+    pub cname_chase: crate::upstream::CnameChase,
     /// Set on the internal lookups a translation plugin (`siit`) makes
     /// while synthesizing an answer, and inherited by every lookup made
     /// under them, so translation plugins don't re-enter each other.
@@ -131,6 +134,7 @@ impl Context {
             upstream: None,
             loop_count: 0,
             lookup_depth: 0,
+            cname_chase: Default::default(),
             synthesis: false,
             span: None,
             signer: None,
@@ -146,6 +150,7 @@ impl Context {
     pub fn nest_in(&mut self, parent: &Context) {
         self.loop_count = parent.loop_count;
         self.lookup_depth = parent.lookup_depth.saturating_add(1);
+        self.cname_chase = parent.cname_chase.clone();
         self.synthesis = parent.synthesis;
         self.span = parent.span.clone();
     }

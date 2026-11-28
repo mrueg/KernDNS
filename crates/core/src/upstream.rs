@@ -1,6 +1,9 @@
 //! Resolving a name through the server itself, like CoreDNS's
 //! `plugin/pkg/upstream`: `file` uses it for CNAME targets outside its zone.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+
 use async_trait::async_trait;
 use hickory_proto::op::Message;
 use hickory_proto::rr::{Name, RecordType};
@@ -46,6 +49,46 @@ pub async fn lookup(
     match &ctx.upstream {
         Some(u) => u.lookup(ctx, req, name, qtype).await,
         None => Err(PluginError::servfail("upstream", "no full server is running")),
+    }
+}
+
+/// What a backend's CNAME chasing carries across the internal lookups of
+/// one client query: the names whose chase led to the lookup and the
+/// shared count of cross-zone lookups (see `kerndns_plugins::backend`).
+#[derive(Clone, Default)]
+pub struct CnameChase {
+    pub ancestors: Option<Arc<CnameAncestor>>,
+    pub lookups: Option<Arc<AtomicU32>>,
+}
+
+/// A name whose CNAME target is being looked up, and the one before it.
+pub struct CnameAncestor {
+    pub name: String,
+    pub parent: Option<Arc<CnameAncestor>>,
+}
+
+impl CnameChase {
+    /// True if `name` (lowercase, fully qualified) is being chased already.
+    pub fn is_ancestor(&self, name: &str) -> bool {
+        let mut a = self.ancestors.as_deref();
+        while let Some(x) = a {
+            if x.name == name {
+                return true;
+            }
+            a = x.parent.as_deref();
+        }
+        false
+    }
+
+    /// This chase with `name` (lowercase, fully qualified) added.
+    pub fn with_ancestor(&self, name: String) -> CnameChase {
+        CnameChase {
+            ancestors: Some(Arc::new(CnameAncestor {
+                name,
+                parent: self.ancestors.clone(),
+            })),
+            lookups: self.lookups.clone(),
+        }
     }
 }
 

@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 
 use kerndns_core::proto::op::{Message, Query, ResponseCode};
 use kerndns_core::proto::rr::rdata::{A, AAAA, CNAME, MX, NS, PTR, SOA, SRV, TXT};
@@ -308,61 +309,134 @@ async fn check_for_apex(
     }
 }
 
-/// A or AAAA records (with CNAME chasing), like `plugin.A` / `plugin.AAAA`.
+/// Cross-zone CNAME lookups one client query may make (`maxCnameLookups`).
+/// Each re-enters the server, where another backend zone can fan out
+/// again; past this the query gets SERVFAIL.
+pub const MAX_CNAME_LOOKUPS: u32 = 32;
+
+/// The error a chase returns once [`MAX_CNAME_LOOKUPS`] is used up.
+pub const ERR_MAX_CNAME_LOOKUPS: &str = "maximum CNAME lookups exceeded";
+
+impl BackendError {
+    fn max_cname_lookups() -> Self {
+        BackendError::Other(ERR_MAX_CNAME_LOOKUPS.into())
+    }
+
+    pub fn is_max_cname_lookups(&self) -> bool {
+        matches!(self, BackendError::Other(s) if s == ERR_MAX_CNAME_LOOKUPS)
+    }
+}
+
+/// What [`chase`] answers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want {
+    A,
+    Aaaa,
+    Txt,
+}
+
+/// A, AAAA or TXT records with CNAME chasing, like `plugin.A`,
+/// `plugin.AAAA` and `plugin.TXT`. Each target is chased once per backend
+/// lookup (`cnames`, shared by the in-zone recursion); a target that is
+/// already being chased by an outer lookup (an ancestor) is skipped, and
+/// cross-zone lookups count against [`MAX_CNAME_LOOKUPS`] for the query.
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::collapsible_match)] // dedup inserts read better outside the match guard
-pub fn address<'a>(
+fn chase<'a>(
     b: &'a dyn ServiceBackend,
     ctx: &'a Context,
     zone: &'a str,
     st: &'a State,
     previous: Vec<Record>,
     opt: Options,
-    v6: bool,
+    want: Want,
+    cnames: &'a mut HashSet<String>,
 ) -> Fut<'a, BackendResult<(Vec<Record>, bool)>> {
     Box::pin(async move {
-        let services = check_for_apex(b, ctx, zone, st, opt).await?;
+        let services = if want == Want::Txt {
+            b.services(ctx, st, false, opt).await?
+        } else {
+            check_for_apex(b, ctx, zone, st, opt).await?
+        };
         let mut records = Vec::new();
         let mut truncated = false;
         let mut dup: HashSet<String> = HashSet::new();
+        // `ctx` with a new lookup count for the query, if it came without
+        let mut counted: Option<Context> = None;
         for serv in services {
             match serv.host_type() {
                 HostType::Cname => {
-                    if name_matches(&st.name(), &fqdn(&serv.host)) {
+                    let host = fqdn(&serv.host);
+                    if name_matches(&st.name(), &host) {
                         continue;
                     }
                     let new = serv.new_cname(&st.qname(), &serv.host);
                     if previous.len() > MAX_CNAME_CHAIN || is_duplicate_cname(&new, &previous) {
                         continue;
                     }
-                    if is_subdomain(&zone.to_ascii_lowercase(), &fqdn(&serv.host).to_ascii_lowercase()) {
+                    let target = host.to_ascii_lowercase();
+                    if ctx.cname_chase.is_ancestor(&target) {
+                        continue;
+                    }
+                    if counted.is_none() && ctx.cname_chase.lookups.is_none() {
+                        let mut c = ctx.clone();
+                        c.cname_chase.lookups = Some(Default::default());
+                        counted = Some(c);
+                    }
+                    let cctx = counted.as_ref().unwrap_or(ctx);
+                    if !cnames.insert(target.clone()) {
+                        continue;
+                    }
+                    if is_subdomain(&zone.to_ascii_lowercase(), &target) {
                         let st1 = st.with_question(&serv.host, st.qtype());
                         let mut prev = previous.clone();
                         prev.push(new.clone());
-                        if let Ok((next, tc)) = address(b, ctx, zone, &st1, prev, opt, v6).await {
-                            if !next.is_empty() {
-                                records.push(new);
-                                records.extend(next);
+                        match chase(b, cctx, zone, &st1, prev, opt, want, cnames).await {
+                            Err(e) if e.is_max_cname_lookups() => return Err(e),
+                            Ok((next, tc)) => {
+                                if !next.is_empty() {
+                                    records.push(new);
+                                    records.extend(next);
+                                }
+                                truncated |= tc;
                             }
-                            truncated |= tc;
+                            Err(_) => {}
                         }
                         continue;
                     }
-                    let target = fqdn(&serv.host);
-                    let Some(m1) = b.lookup(ctx, st, &target, st.qtype()).await else {
+                    let lookups = cctx.cname_chase.lookups.clone().unwrap_or_default();
+                    if lookups.fetch_add(1, Ordering::Relaxed) >= MAX_CNAME_LOOKUPS {
+                        return Err(BackendError::max_cname_lookups());
+                    }
+                    let mut lctx = cctx.clone();
+                    lctx.cname_chase = cctx.cname_chase.with_ancestor(st.name());
+                    let m1 = b.lookup(&lctx, st, &host, st.qtype()).await;
+                    // a nested lookup used up the rest
+                    if lookups.load(Ordering::Relaxed) > MAX_CNAME_LOOKUPS {
+                        return Err(BackendError::max_cname_lookups());
+                    }
+                    let Some(m1) = m1 else {
                         continue;
                     };
-                    truncated |= m1.metadata.truncation;
+                    if want != Want::Txt {
+                        truncated |= m1.metadata.truncation;
+                    }
                     records.push(new);
                     records.extend(m1.answers);
                 }
-                HostType::A(ip) if !v6 => {
+                HostType::A(ip) if want == Want::A => {
                     if dup.insert(serv.host.clone()) {
                         records.push(serv.new_a(&st.qname(), ip));
                     }
                 }
-                HostType::Aaaa(ip) if v6 => {
+                HostType::Aaaa(ip) if want == Want::Aaaa => {
                     if dup.insert(serv.host.clone()) {
                         records.push(serv.new_aaaa(&st.qname(), ip));
+                    }
+                }
+                HostType::Txt if want == Want::Txt => {
+                    if dup.insert(serv.text.clone()) {
+                        records.push(serv.new_txt(&st.qname()));
                     }
                 }
                 _ => {}
@@ -370,6 +444,20 @@ pub fn address<'a>(
         }
         Ok((records, truncated))
     })
+}
+
+/// A or AAAA records (with CNAME chasing), like `plugin.A` / `plugin.AAAA`.
+pub async fn address(
+    b: &dyn ServiceBackend,
+    ctx: &Context,
+    zone: &str,
+    st: &State,
+    previous: Vec<Record>,
+    opt: Options,
+    v6: bool,
+) -> BackendResult<(Vec<Record>, bool)> {
+    let want = if v6 { Want::Aaaa } else { Want::A };
+    chase(b, ctx, zone, st, previous, opt, want, &mut HashSet::new()).await
 }
 
 pub async fn a(
@@ -542,59 +630,15 @@ pub async fn cname(b: &dyn ServiceBackend, ctx: &Context, st: &State, opt: Optio
 }
 
 /// TXT records (with CNAME chasing), like `plugin.TXT`.
-#[allow(clippy::collapsible_match)] // dedup inserts read better outside the match guard
-pub fn txt<'a>(
-    b: &'a dyn ServiceBackend,
-    ctx: &'a Context,
-    zone: &'a str,
-    st: &'a State,
+pub async fn txt(
+    b: &dyn ServiceBackend,
+    ctx: &Context,
+    zone: &str,
+    st: &State,
     previous: Vec<Record>,
     opt: Options,
-) -> Fut<'a, BackendResult<(Vec<Record>, bool)>> {
-    Box::pin(async move {
-        let services = b.services(ctx, st, false, opt).await?;
-        let mut records = Vec::new();
-        let mut truncated = false;
-        let mut dup: HashSet<String> = HashSet::new();
-        for serv in services {
-            match serv.host_type() {
-                HostType::Cname => {
-                    if name_matches(&st.name(), &fqdn(&serv.host)) {
-                        continue;
-                    }
-                    let new = serv.new_cname(&st.qname(), &serv.host);
-                    if previous.len() > MAX_CNAME_CHAIN || is_duplicate_cname(&new, &previous) {
-                        continue;
-                    }
-                    if is_subdomain(&zone.to_ascii_lowercase(), &fqdn(&serv.host).to_ascii_lowercase()) {
-                        let st1 = st.with_question(&serv.host, st.qtype());
-                        let mut prev = previous.clone();
-                        prev.push(new.clone());
-                        if let Ok((next, tc)) = txt(b, ctx, zone, &st1, prev, opt).await {
-                            truncated |= tc;
-                            if !next.is_empty() {
-                                records.push(new);
-                                records.extend(next);
-                            }
-                        }
-                        continue;
-                    }
-                    let Some(m1) = b.lookup(ctx, st, &fqdn(&serv.host), st.qtype()).await else {
-                        continue;
-                    };
-                    records.push(new);
-                    records.extend(m1.answers);
-                }
-                HostType::Txt => {
-                    if dup.insert(serv.text.clone()) {
-                        records.push(serv.new_txt(&st.qname()));
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok((records, truncated))
-    })
+) -> BackendResult<(Vec<Record>, bool)> {
+    chase(b, ctx, zone, st, previous, opt, Want::Txt, &mut HashSet::new()).await
 }
 
 /// PTR records, like `plugin.PTR`.
@@ -717,5 +761,346 @@ mod tests {
         assert!(matches!(s("1234:abcd::1", "").host_type(), HostType::Aaaa(_)));
         assert_eq!(s("example.org", "").host_type(), HostType::Cname);
         assert_eq!(s("", "hello").host_type(), HostType::Txt);
+    }
+
+    /// CNAME chasing, like CoreDNS's `backend_lookup_test.go` cases for
+    /// repeated, converging and cyclic targets and the lookup budget.
+    mod chase {
+        use std::sync::Mutex;
+
+        use kerndns_core::Protocol;
+        use kerndns_core::proto::op::{MessageType, OpCode};
+
+        use super::*;
+
+        type ServicesFn = fn(&str, RecordType) -> BackendResult<Vec<Service>>;
+        type LookupFn = for<'a> fn(&'a Mock, &'a Context, &'a str, RecordType) -> Fut<'a, Option<Message>>;
+
+        struct Mock {
+            services: ServicesFn,
+            lookup: LookupFn,
+            /// `services` calls per name
+            backend_calls: Mutex<HashMap<String, usize>>,
+            /// `lookup` calls per name
+            lookups: Mutex<HashMap<String, usize>>,
+            cache: Mutex<HashMap<String, Message>>,
+        }
+
+        fn mock(services: ServicesFn, lookup: LookupFn) -> Mock {
+            Mock {
+                services,
+                lookup,
+                backend_calls: Default::default(),
+                lookups: Default::default(),
+                cache: Default::default(),
+            }
+        }
+
+        fn count(m: &Mutex<HashMap<String, usize>>, name: &str) -> usize {
+            m.lock().unwrap().get(name).copied().unwrap_or(0)
+        }
+
+        #[async_trait]
+        impl ServiceBackend for Mock {
+            async fn services(&self, _: &Context, st: &State, _: bool, _: Options) -> BackendResult<Vec<Service>> {
+                *self.backend_calls.lock().unwrap().entry(st.name()).or_default() += 1;
+                (self.services)(&st.name(), st.qtype())
+            }
+            async fn reverse(&self, _: &Context, _: &State, _: bool, _: Options) -> BackendResult<Vec<Service>> {
+                Ok(Vec::new())
+            }
+            async fn lookup(&self, ctx: &Context, _: &State, name: &str, qtype: RecordType) -> Option<Message> {
+                *self.lookups.lock().unwrap().entry(name.to_string()).or_default() += 1;
+                (self.lookup)(self, ctx, name, qtype).await
+            }
+            async fn records(&self, _: &Context, _: &State, _: bool) -> BackendResult<Vec<Service>> {
+                Ok(Vec::new())
+            }
+            fn serial(&self, _: &State) -> u32 {
+                0
+            }
+            fn min_ttl(&self, _: &State) -> u32 {
+                30
+            }
+        }
+
+        fn state(qname: &str, qtype: RecordType, zone: &str) -> State {
+            let mut m = Message::new(1, MessageType::Query, OpCode::Query);
+            m.add_query(Query::query(name(qname), qtype));
+            let req = Request::new(
+                m,
+                "127.0.0.1:53".parse().unwrap(),
+                "127.0.0.1:4000".parse().unwrap(),
+                Protocol::Udp,
+            );
+            State::new(req, zone.into())
+        }
+
+        /// `A`, `AAAA` or `TXT` for `qname` in `zone`.
+        async fn resolve(
+            b: &dyn ServiceBackend,
+            ctx: &Context,
+            zone: &str,
+            qname: &str,
+            qtype: RecordType,
+        ) -> BackendResult<Vec<Record>> {
+            let st = state(qname, qtype, zone);
+            let r = match qtype {
+                RecordType::A => a(b, ctx, zone, &st, Options::default()).await,
+                RecordType::AAAA => aaaa(b, ctx, zone, &st, Options::default()).await,
+                _ => txt(b, ctx, zone, &st, Vec::new(), Options::default()).await,
+            };
+            r.map(|(records, _)| records)
+        }
+
+        fn reply(name: &str, qtype: RecordType, answers: Vec<Record>) -> Message {
+            let mut m = Message::new(1, MessageType::Response, OpCode::Query);
+            m.add_query(Query::query(self::name(name), qtype));
+            m.answers = answers;
+            m
+        }
+
+        fn host(h: &str) -> Service {
+            Service {
+                host: h.into(),
+                ..Default::default()
+            }
+        }
+
+        /// The data of the last name in a chain.
+        fn leaf(qtype: RecordType) -> Vec<Service> {
+            match qtype {
+                RecordType::A => vec![host("10.0.0.1")],
+                RecordType::AAAA => vec![host("2001:db8::1")],
+                _ => vec![Service {
+                    text: "hello".into(),
+                    ..Default::default()
+                }],
+            }
+        }
+
+        fn not_found() -> BackendResult<Vec<Service>> {
+            Err(BackendError::NameError("not found"))
+        }
+
+        fn lookup_empty<'a>(_: &'a Mock, _: &'a Context, name: &'a str, qtype: RecordType) -> Fut<'a, Option<Message>> {
+            Box::pin(async move { Some(reply(name, qtype, Vec::new())) })
+        }
+
+        fn lookup_fails<'a>(_: &'a Mock, _: &'a Context, _: &'a str, _: RecordType) -> Fut<'a, Option<Message>> {
+            Box::pin(async { None })
+        }
+
+        const QTYPES: [RecordType; 3] = [RecordType::A, RecordType::AAAA, RecordType::TXT];
+
+        /// TestCNAMETargetsChasedOnce: a target listed many times (once per
+        /// endpoint address, say) is chased once, in the zone and outside.
+        #[tokio::test]
+        async fn targets_chased_once() {
+            fn services(name: &str, qtype: RecordType) -> BackendResult<Vec<Service>> {
+                match name {
+                    "a.example.org." => Ok((0..50)
+                        .flat_map(|_| [host("b.example.org"), host("ext.example.com")])
+                        .collect()),
+                    "b.example.org." if qtype == RecordType::TXT => Ok(leaf(qtype)),
+                    "b.example.org." => Ok(vec![host("10.0.0.1"), host("2001:db8::1")]),
+                    _ => not_found(),
+                }
+            }
+            for qtype in QTYPES {
+                let b = mock(services, lookup_empty);
+                let ctx = Context::new(".", "dns://:53");
+                let records = resolve(&b, &ctx, "example.org.", "a.example.org.", qtype)
+                    .await
+                    .unwrap();
+                assert_eq!(count(&b.lookups, "ext.example.com."), 1, "{qtype}");
+                assert_eq!(count(&b.backend_calls, "b.example.org."), 1, "{qtype}");
+                let cnames = records.iter().filter(|r| r.record_type() == RecordType::CNAME).count();
+                // one to b (and its data), one to ext (an empty answer here)
+                assert_eq!(cnames, 2, "{qtype}: {records:?}");
+            }
+        }
+
+        /// TestCNAMETargetsChasedOnceAcrossRecursion: converging in-zone
+        /// paths chase the shared target once.
+        #[tokio::test]
+        async fn targets_chased_once_across_recursion() {
+            fn services(name: &str, qtype: RecordType) -> BackendResult<Vec<Service>> {
+                match name {
+                    "a.example.org." => Ok(vec![host("b.example.org"), host("c.example.org")]),
+                    "b.example.org." | "c.example.org." => Ok(vec![host("d.example.org")]),
+                    "d.example.org." => Ok(leaf(qtype)),
+                    _ => not_found(),
+                }
+            }
+            for qtype in QTYPES {
+                let b = mock(services, lookup_fails);
+                let ctx = Context::new(".", "dns://:53");
+                resolve(&b, &ctx, "example.org.", "a.example.org.", qtype)
+                    .await
+                    .unwrap();
+                assert_eq!(count(&b.backend_calls, "d.example.org."), 1, "{qtype}");
+                assert!(b.lookups.lock().unwrap().is_empty(), "{qtype}");
+            }
+        }
+
+        /// The backend in a server (with a cache): a lookup resolves the
+        /// name in its zone, `example.org.` or `example.net.`.
+        fn lookup_cached<'a>(
+            b: &'a Mock,
+            ctx: &'a Context,
+            name: &'a str,
+            qtype: RecordType,
+        ) -> Fut<'a, Option<Message>> {
+            Box::pin(async move {
+                if let Some(m) = b.cache.lock().unwrap().get(name) {
+                    return Some(m.clone());
+                }
+                let zone = if name.ends_with(".example.net.") {
+                    "example.net."
+                } else {
+                    "example.org."
+                };
+                let records = resolve(b, ctx, zone, name, qtype).await.ok()?;
+                let m = reply(name, qtype, records);
+                b.cache.lock().unwrap().insert(name.to_string(), m.clone());
+                Some(m)
+            })
+        }
+
+        /// TestCNAMETargetsAreScopedToBackendEntry: the targets chased so far
+        /// don't carry into a lookup, so each answer there is complete (and
+        /// fit for a cache).
+        #[tokio::test]
+        async fn targets_are_scoped_to_backend_entry() {
+            fn services(name: &str, qtype: RecordType) -> BackendResult<Vec<Service>> {
+                match name {
+                    "a.example.org." => Ok(vec![host("b.example.net"), host("c.example.net")]),
+                    "b.example.net." | "c.example.net." => Ok(vec![host("d.example.org")]),
+                    "d.example.org." => Ok(leaf(qtype)),
+                    _ => not_found(),
+                }
+            }
+            for qtype in QTYPES {
+                let b = mock(services, lookup_cached);
+                let ctx = Context::new(".", "dns://:53");
+                let records = resolve(&b, &ctx, "example.org.", "a.example.org.", qtype)
+                    .await
+                    .unwrap();
+                assert_eq!(records.len(), 6, "{qtype}: both branches: {records:?}");
+                assert_eq!(count(&b.lookups, "d.example.org."), 2, "{qtype}");
+                let cache = b.cache.lock().unwrap();
+                let c = &cache["c.example.net."].answers;
+                assert_eq!(c.len(), 2, "{qtype}: {c:?}");
+                assert_eq!(c[0].record_type(), RecordType::CNAME, "{qtype}");
+                assert_eq!(c[1].record_type(), qtype, "{qtype}");
+            }
+        }
+
+        /// A target that leads back to a name being chased by an outer
+        /// lookup is not looked up again.
+        #[tokio::test]
+        async fn ancestors_are_skipped() {
+            fn services(name: &str, _: RecordType) -> BackendResult<Vec<Service>> {
+                match name {
+                    "a.example.org." => Ok(vec![host("b.example.net")]),
+                    "b.example.net." => Ok(vec![host("A.example.org")]),
+                    _ => not_found(),
+                }
+            }
+            for qtype in QTYPES {
+                let b = mock(services, lookup_cached);
+                let ctx = Context::new(".", "dns://:53");
+                let records = resolve(&b, &ctx, "example.org.", "a.example.org.", qtype)
+                    .await
+                    .unwrap();
+                assert_eq!(count(&b.lookups, "b.example.net."), 1, "{qtype}");
+                assert_eq!(count(&b.lookups, "A.example.org."), 0, "{qtype}");
+                assert_eq!(records.len(), 1, "{qtype}: {records:?}");
+            }
+        }
+
+        fn targets(zone: &str, from: u32, n: u32) -> Vec<Service> {
+            (from..from + n).map(|i| host(&format!("target{i}.{zone}"))).collect()
+        }
+
+        fn total(b: &Mock) -> usize {
+            b.lookups.lock().unwrap().values().sum()
+        }
+
+        /// TestCNAMECrossZoneLookupBudget
+        #[tokio::test]
+        async fn cross_zone_lookup_budget() {
+            fn services(_: &str, _: RecordType) -> BackendResult<Vec<Service>> {
+                Ok(targets("example.net", 0, MAX_CNAME_LOOKUPS + 1))
+            }
+            for qtype in QTYPES {
+                let b = mock(services, lookup_empty);
+                let ctx = Context::new(".", "dns://:53");
+                let err = resolve(&b, &ctx, "example.org.", "a.example.org.", qtype)
+                    .await
+                    .unwrap_err();
+                assert!(err.is_max_cname_lookups(), "{qtype}: {err}");
+                assert_eq!(total(&b), MAX_CNAME_LOOKUPS as usize, "{qtype}");
+            }
+        }
+
+        /// TestCNAMECrossZoneNestedLookupBudget: a lookup that uses up the
+        /// rest fails the outer query too.
+        #[tokio::test]
+        async fn cross_zone_nested_lookup_budget() {
+            fn services(name: &str, _: RecordType) -> BackendResult<Vec<Service>> {
+                if name == "a.example.org." {
+                    return Ok(vec![host("nested.example.net")]);
+                }
+                Ok(targets("example.com", 0, MAX_CNAME_LOOKUPS))
+            }
+            fn lookup<'a>(b: &'a Mock, ctx: &'a Context, name: &'a str, qtype: RecordType) -> Fut<'a, Option<Message>> {
+                Box::pin(async move {
+                    if name != "nested.example.net." {
+                        return Some(reply(name, qtype, Vec::new()));
+                    }
+                    match resolve(b, ctx, "example.net.", name, qtype).await {
+                        Err(e) if e.is_max_cname_lookups() => {
+                            let mut m = reply(name, qtype, Vec::new());
+                            m.metadata.response_code = ResponseCode::ServFail;
+                            Some(m)
+                        }
+                        r => Some(reply(name, qtype, r.ok()?)),
+                    }
+                })
+            }
+            for qtype in QTYPES {
+                let b = mock(services, lookup);
+                let ctx = Context::new(".", "dns://:53");
+                let err = resolve(&b, &ctx, "example.org.", "a.example.org.", qtype)
+                    .await
+                    .unwrap_err();
+                assert!(err.is_max_cname_lookups(), "{qtype}: {err}");
+            }
+        }
+
+        /// TestCNAMECrossZoneLookupBudgetAcrossInZoneRecursion
+        #[tokio::test]
+        async fn cross_zone_lookup_budget_across_in_zone_recursion() {
+            fn services(name: &str, _: RecordType) -> BackendResult<Vec<Service>> {
+                let half = MAX_CNAME_LOOKUPS / 2;
+                match name {
+                    "a.example.org." => Ok(vec![host("b.example.org"), host("c.example.org")]),
+                    "b.example.org." => Ok(targets("example.net", 0, half)),
+                    "c.example.org." => Ok(targets("example.net", half, half + 1)),
+                    _ => not_found(),
+                }
+            }
+            for qtype in QTYPES {
+                let b = mock(services, lookup_empty);
+                let ctx = Context::new(".", "dns://:53");
+                let err = resolve(&b, &ctx, "example.org.", "a.example.org.", qtype)
+                    .await
+                    .unwrap_err();
+                assert!(err.is_max_cname_lookups(), "{qtype}: {err}");
+                assert_eq!(total(&b), MAX_CNAME_LOOKUPS as usize, "{qtype}");
+            }
+        }
     }
 }
