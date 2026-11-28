@@ -88,7 +88,6 @@ skip errors TestShowFirstOption/tests checks the parsed show_first flag
 # file: see above
 
 # geoip
-skip geoip TestMetadata/tests reads the MaxMind fixture databases in the Go package's testdata; KernDNS's geoip unit tests use the same databases
 
 # log
 skip log TestJSONQueryEscaping/want JSON fields of a Go log line
@@ -219,26 +218,12 @@ skip cache TestCacheSeparatesQuestionClasses/classes an empty list of Go dns.Cla
 skip tsig TestParseKeyFileErrors/tests contents of key files for the Go key file parser (the test writes them to temp files)
 
 # rows (generated from the failures, grouped by cause)
-skip geoip TestGeoIPParse/tests#0 needs the MaxMind databases in the Go package's testdata directory (relative to the Go test's working directory)
-skip geoip TestGeoIPParse/tests#1 needs the MaxMind databases in the Go package's testdata directory (relative to the Go test's working directory)
-skip geoip TestGeoIPParse/tests#2 needs the MaxMind databases in the Go package's testdata directory (relative to the Go test's working directory)
-skip geoip TestGeoIPParse/tests#3 needs the MaxMind databases in the Go package's testdata directory (relative to the Go test's working directory)
 xfail dnssec TestSetupDnssec/tests#4 RSASHA1 keys can't sign with ring; KernDNS refuses them at startup (docs/PLAN.md)
 xfail dnssec TestSetupDnssec/tests#5 RSASHA1 keys can't sign with ring; KernDNS refuses them at startup (docs/PLAN.md)
 xfail dnssec TestSetupDnssec/tests#6 RSASHA1 keys can't sign with ring; KernDNS refuses them at startup (docs/PLAN.md)
 xfail dnssec TestSetupDnssec/tests#10 RSASHA1 keys can't sign with ring; KernDNS refuses them at startup (docs/PLAN.md)
 skip sign TestParse/tests#0 needs the key and zone files in the Go package's testdata directory
 skip sign TestParse/tests#1 needs the key and zone files in the Go package's testdata directory
-skip tls TestTLS/tests#0 needs test_cert.pem/test_key.pem/test_ca.pem from the Go package directory (the Go test's working directory)
-skip tls TestTLS/tests#1 needs test_cert.pem/test_key.pem/test_ca.pem from the Go package directory (the Go test's working directory)
-skip tls TestTLS/tests#2 needs test_cert.pem/test_key.pem/test_ca.pem from the Go package directory (the Go test's working directory)
-skip tls TestTLS/tests#3 needs test_cert.pem/test_key.pem/test_ca.pem from the Go package directory (the Go test's working directory)
-skip tls TestTLS/tests#4 needs test_cert.pem/test_key.pem/test_ca.pem from the Go package directory (the Go test's working directory)
-skip tls TestTLS/tests#5 needs test_cert.pem/test_key.pem/test_ca.pem from the Go package directory (the Go test's working directory)
-skip tls TestTLS/tests#6 needs test_cert.pem/test_key.pem/test_ca.pem from the Go package directory (the Go test's working directory); keylog is covered by the tls unit tests
+skip tls TestTLS/tests#6 the keylog path is a t.TempDir() of the Go run that made the fixture; keylog is covered by the tls unit tests
 skip template TestVar/tests#5 sets metadata in the Go test context, which no plugin of a server sets (the template unit tests cover metadata in var)
 skip template TestExpr/tests#10 sets metadata in the Go test context, which no plugin of a server sets (the template unit tests cover metadata in expr)
-skip grpc TestSetupResolvconf/tests#0 the Go test writes the resolv.conf into its working directory
-skip forward TestSetupResolvconf/tests#0 the Go test writes the resolv.conf into its working directory
-skip forward TestSetupResolvconf/tests#2 the Go test writes the resolv.conf into its working directory
-skip forward TestSetupResolvconf/tests#3 the Go test writes the resolv.conf into its working directory

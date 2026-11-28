@@ -84,9 +84,9 @@ extractable* are listed in the fixture with the reason. Totals from
 | `erratic` | 18 | 18 | 0 | 0 | 0 | `erratic_test.go`, `setup_test.go` | - |
 | `errors` | 44 | 26 | 0 | 18 | 0 | `setup_test.go` | `errors_test.go` |
 | `file` | 153 | 115 | 0 | 38 | 4 | `alias_delegation_test.go`, `delegation_test.go`, `dnssec_test.go`, `ds_test.go`, `ent_test.go`, `escape_test.go`, `file_test.go`, `glue_test.go`, `lookup_test.go`, `svcb_test.go`, `wildcard_test.go` | `closest_test.go`, `reload_test.go`, `setup_test.go`, `zone_test.go` |
-| `forward` | 201 | 93 | 0 | 108 | 0 | `resolve_test.go`, `setup_policy_test.go`, `setup_test.go` | `forward_test.go` |
-| `geoip` | 27 | 8 | 0 | 19 | 0 | `setup_test.go` | `geoip_test.go` |
-| `grpc` | 32 | 23 | 0 | 9 | 1 | `setup_policy_test.go`, `setup_test.go` | `grpc_test.go`, `policy_test.go`, `proxy_test.go` |
+| `forward` | 201 | 96 | 0 | 105 | 0 | `resolve_test.go`, `setup_policy_test.go`, `setup_test.go` | `forward_test.go` |
+| `geoip` | 27 | 27 | 0 | 0 | 0 | `geoip_test.go`, `setup_test.go` | - |
+| `grpc` | 32 | 24 | 0 | 8 | 1 | `setup_policy_test.go`, `setup_test.go` | `grpc_test.go`, `policy_test.go`, `proxy_test.go` |
 | `grpc_server` | 13 | 13 | 0 | 0 | 0 | `setup_test.go` | - |
 | `header` | 16 | 16 | 0 | 0 | 0 | `header_test.go`, `setup_test.go` | - |
 | `health` | 8 | 8 | 0 | 0 | 0 | `setup_test.go` | - |
@@ -114,13 +114,13 @@ extractable* are listed in the fixture with the reason. Totals from
 | `siit` | 43 | 28 | 0 | 15 | 0 | `setup_test.go`, `siit_test.go` | `siit_dns64_test.go` |
 | `template` | 108 | 83 | 0 | 25 | 0 | `expr_test.go`, `setup_test.go`, `var_test.go` | `template_test.go` |
 | `timeouts` | 0 | 0 | 0 | 0 | 1 | - | `timeouts_test.go` |
-| `tls` | 27 | 14 | 0 | 13 | 0 | `acme_test.go`, `tls_test.go` | - |
+| `tls` | 27 | 20 | 0 | 7 | 0 | `acme_test.go`, `tls_test.go` | - |
 | `trace` | 41 | 30 | 0 | 11 | 0 | `setup_test.go` | `trace_test.go` |
 | `transfer` | 7 | 7 | 0 | 0 | 0 | `setup_test.go` | - |
 | `tsig` | 38 | 0 | 0 | 38 | 1 | - | `setup_test.go`, `tsig_test.go` |
 | `view` | 11 | 7 | 0 | 4 | 0 | `setup_test.go` | `view_test.go` |
 | `whoami` | 4 | 4 | 0 | 0 | 0 | `whoami_test.go` | - |
-| **total** | **1962** | **1275** | **4** | **683** | **13** | | |
+| **total** | **1962** | **1304** | **4** | **654** | **13** | | |
 
 `etcd` and `kubernetes` are covered elsewhere (the etcd port, and
 `cargo xtask k8s-cases`). `bind`, `cancel` and `reload` have no table
@@ -144,11 +144,14 @@ fakes; see the kubernetes crate), `deprecated`, `import`.
   the test; the fixture lists them with the compiler's message.
 - **Features KernDNS doesn't have yet** are `xfail` rows, each with the
   missing feature: RSASHA1 signing keys.
-- **Files from the Go package directory.** Setup rows that read
-  `testdata/...` or files the Go test writes into its working directory
-  (resolv.conf, certificates, MaxMind databases) are skipped rows; files
-  the test writes from string constants (dnssec keys, zones, hosts files)
-  are written to a temporary directory instead.
+- **Files from the Go package directory.** Go tests open files relative
+  to their working directory, the package directory. The `tls`
+  certificates are read with that directory as `root`, the `geoip`
+  MaxMind databases by absolute path, and the resolv.conf files that
+  `forward` and `grpc`'s TestSetupResolvconf writes (from the Go test's
+  code) and the files tests write from string constants (dnssec keys,
+  zones, hosts files) go to a temporary directory. The `sign` rows that
+  need its testdata keys and zones are still skipped.
 
 ## What the tables found
 
@@ -156,6 +159,10 @@ fakes; see the kubernetes crate), `deprecated`, `import`.
   which CoreDNS accepts and keeps. Fixed.
 - `prometheus` rejected CoreDNS 1.15's `runtime_metrics` option. It is
   accepted now, with a warning (there is no Go runtime to report on).
+- `forward` and `grpc` named upstreams by the parsed address
+  (`[388:d254::1]:53`), where CoreDNS keeps the text as written
+  (`[0388:d254::0001]:53`), which is the `to` label of the proxy
+  metrics. Fixed.
 - `template`'s `var a group("a")` lost its quotes: KernDNS's Corefile
   lexer treated a `"` inside a token as a quote, where caddy's only
   quotes at the start of a token (and starts a comment at any `#`).
