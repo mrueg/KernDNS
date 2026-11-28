@@ -297,7 +297,15 @@ run against an in-memory key space; `cargo xtask etcd-difftest` serves
 the benchmark's 500 services plus the unit tests' records, leases, long
 TXT strings, weights, out-of-zone targets and broken JSON from one
 throwaway etcd to CoreDNS and KernDNS (two Corefile variants, 16k
-queries each) with no differences. With `--bridge` (Go `etcd` inside
+queries each) with no differences beyond the CNAME chase above: for the
+wildcard and apex queries whose services share CNAME targets
+(`*.other.test.`, `*.cname.test.` and 12 more, listed with the reason
+in `ETCD_ALLOW_SUBSET`), v1.15.0 repeats a chased CNAME and its data for
+every service and in-zone path leading to the target, while KernDNS
+answers each record once (a subset of v1.15.0's answer, same rcode,
+flags and other sections), as CoreDNS master does (run against master,
+these queries match KernDNS except for the TXT strings of exactly 255
+bytes, which master no longer follows with an empty string). With `--bridge` (Go `etcd` inside
 KernDNS) it finds the bridge's one gap: Go's `upstream` can't resolve
 through the Rust server, so out-of-zone CNAME and SRV/MX targets lose
 their addresses. Differences from CoreDNS:
