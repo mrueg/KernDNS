@@ -221,9 +221,9 @@ impl ZoneData {
     /// Add a record with CoreDNS's normalisation, like `Zone.Insert`.
     pub fn insert(&mut self, origin: &Name, mut r: Record) -> Result<(), String> {
         let t = r.record_type();
-        if t != RecordType::SRV {
-            r.name = r.name.to_lowercase();
-        }
+        // SRV owners too: CoreDNS kept their case from #7402 until #8537
+        // (after v1.15.0) reverted it
+        r.name = r.name.to_lowercase();
         match (&mut r.data, t) {
             (RData::NS(ns), _) => {
                 ns.0 = ns.0.to_lowercase();
@@ -246,6 +246,7 @@ impl ZoneData {
             }
             (RData::CNAME(c), _) => c.0 = c.0.to_lowercase(),
             (RData::MX(mx), _) => mx.exchange = mx.exchange.to_lowercase(),
+            (RData::SRV(srv), _) => srv.target = srv.target.to_lowercase(),
             (RData::SVCB(s), _) => s.target_name = s.target_name.to_lowercase(),
             (RData::HTTPS(h), _) => h.0.target_name = h.0.target_name.to_lowercase(),
             _ => {}
