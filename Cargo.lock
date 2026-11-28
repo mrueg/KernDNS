@@ -1416,6 +1416,7 @@ dependencies = [
  "hickory-proto",
  "ipnet",
  "kerndns-corefile",
+ "libc",
  "prometheus",
  "rand",
  "rustls",

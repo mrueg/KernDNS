@@ -24,6 +24,7 @@ glob = "0.3"
 regex = "1"
 futures-util = "0.3"
 arc-swap = "1"
+libc = "0.2"
 socket2 = { version = "0.6", features = ["all"] }
 sha2 = "0.11"
 # DNSSEC signing; the same ring that hickory-proto (dnssec-ring) and rustls use

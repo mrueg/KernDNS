@@ -8,10 +8,14 @@ use std::sync::Arc;
 
 use tokio::net::UdpSocket;
 
+use crate::pktinfo::PacketInfo;
+
 /// One UDP socket's response path.
 pub trait UdpWriter: Send + Sync {
-    /// Send (or queue) an encoded response to `dst`; never blocks.
-    fn write(&self, data: Vec<u8>, dst: SocketAddr);
+    /// Send (or queue) an encoded response to `dst`, from `src`'s
+    /// destination address when given ([`crate::pktinfo::send_to`]); never
+    /// blocks.
+    fn write(&self, data: Vec<u8>, dst: SocketAddr, src: Option<PacketInfo>);
 
     /// Whether the socket is saturated: queries arriving now are dropped
     /// before the chain runs (by the plugin that installed the writer).
