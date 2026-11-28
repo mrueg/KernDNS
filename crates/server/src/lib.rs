@@ -160,6 +160,7 @@ impl Instance {
             listeners,
             hooks,
             previous,
+            ..
         } = plan;
         let kerndns_core::Hooks {
             startup,
