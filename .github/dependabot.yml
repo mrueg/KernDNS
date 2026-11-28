@@ -32,6 +32,7 @@ updates:
     directories:
       - /go/bridge
       - /go/difftest
+      - /go/signref
     schedule:
       interval: weekly
     ignore:
