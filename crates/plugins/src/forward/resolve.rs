@@ -385,7 +385,10 @@ fn dns_lookup(hostname: &str, resolvers: &[String]) -> Result<Vec<String>, Strin
     }
 }
 
-/// One query with a 2s read and write timeout, like `dns.Client`.
+/// One query with a 2s read and write timeout, like `dns.Client`. A
+/// truncated UDP reply is asked again over TCP and replaced by that answer;
+/// one still truncated is an error (CoreDNS #8778, after v1.15.0: 1.15.0
+/// took the partial UDP answer).
 fn query(addr: SocketAddr, hostname: &str, qtype: RecordType) -> Result<Vec<String>, String> {
     let name = Name::from_ascii(fqdn(hostname)).map_err(|e| e.to_string())?;
     let id = kerndns_core::random::rand_id();
@@ -393,6 +396,26 @@ fn query(addr: SocketAddr, hostname: &str, qtype: RecordType) -> Result<Vec<Stri
     m.metadata.recursion_desired = true;
     m.add_query(Query::query(name, qtype));
     let wire = m.to_vec().map_err(|e| e.to_string())?;
+    let mut r = exchange_udp(addr, &wire, id)?;
+    if r.metadata.truncation {
+        r = exchange_tcp(addr, &wire, id)?;
+        if r.metadata.truncation {
+            return Err("truncated TCP response".into());
+        }
+    }
+    Ok(r.answers
+        .iter()
+        .filter_map(|rr| match &rr.data {
+            RData::A(a) if qtype == RecordType::A => Some(a.0.to_string()),
+            RData::AAAA(a) if qtype == RecordType::AAAA => Some(a.0.to_string()),
+            _ => None,
+        })
+        .collect())
+}
+
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+fn exchange_udp(addr: SocketAddr, wire: &[u8], id: u16) -> Result<Message, String> {
     let bind: SocketAddr = if addr.is_ipv4() {
         "0.0.0.0:0".parse().unwrap()
     } else {
@@ -401,9 +424,9 @@ fn query(addr: SocketAddr, hostname: &str, qtype: RecordType) -> Result<Vec<Stri
     let io = |e: std::io::Error| format!("read udp {addr}: {e}");
     let sock = UdpSocket::bind(bind).map_err(io)?;
     sock.connect(addr).map_err(io)?;
-    sock.set_write_timeout(Some(Duration::from_secs(2))).map_err(io)?;
-    sock.send(&wire).map_err(io)?;
-    let deadline = Instant::now() + Duration::from_secs(2);
+    sock.set_write_timeout(Some(TIMEOUT)).map_err(io)?;
+    sock.send(wire).map_err(io)?;
+    let deadline = Instant::now() + TIMEOUT;
     let mut buf = vec![0u8; 65535];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -422,22 +445,41 @@ fn query(addr: SocketAddr, hostname: &str, qtype: RecordType) -> Result<Vec<Stri
         if r.metadata.id != id {
             continue;
         }
-        return Ok(r
-            .answers
-            .iter()
-            .filter_map(|rr| match &rr.data {
-                RData::A(a) if qtype == RecordType::A => Some(a.0.to_string()),
-                RData::AAAA(a) if qtype == RecordType::AAAA => Some(a.0.to_string()),
-                _ => None,
-            })
-            .collect());
+        return Ok(r);
     }
+}
+
+fn exchange_tcp(addr: SocketAddr, wire: &[u8], id: u16) -> Result<Message, String> {
+    use std::io::{ErrorKind, Read, Write};
+    let io = |e: std::io::Error| match e.kind() {
+        ErrorKind::UnexpectedEof => "EOF".to_string(),
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => format!("read tcp {addr}: i/o timeout"),
+        _ => format!("read tcp {addr}: {e}"),
+    };
+    let mut conn = std::net::TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|e| format!("dial tcp {addr}: {e}"))?;
+    conn.set_write_timeout(Some(TIMEOUT)).map_err(io)?;
+    conn.set_read_timeout(Some(TIMEOUT)).map_err(io)?;
+    let len = u16::try_from(wire.len()).map_err(|_| "message too large".to_string())?;
+    let mut out = Vec::with_capacity(wire.len() + 2);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(wire);
+    conn.write_all(&out).map_err(io)?;
+    let mut len = [0u8; 2];
+    conn.read_exact(&mut len).map_err(io)?;
+    let mut buf = vec![0u8; usize::from(u16::from_be_bytes(len))];
+    conn.read_exact(&mut buf).map_err(io)?;
+    let r = Message::from_vec(&buf).map_err(|e| e.to_string())?;
+    if r.metadata.id != id {
+        return Err("dns: id mismatch".into());
+    }
+    Ok(r)
 }
 
 #[cfg(test)]
 mod tests {
     //! `resolve_test.go` and `TestSplitZone`.
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn split_zone_table() {
@@ -749,5 +791,145 @@ mod tests {
             expand_and_dedup(&entries, &none).unwrap_err(),
             "failed to resolve \"myhost.example.com\": lookup failed"
         );
+    }
+
+    /// A resolver on UDP and TCP of one port, answering with `f(query,
+    /// udp)`; `None` closes the TCP connection without an answer. Serves
+    /// until the returned flag is set.
+    fn bootstrap_server<F>(f: F) -> (SocketAddr, Arc<std::sync::atomic::AtomicBool>)
+    where
+        F: Fn(&Message, bool) -> Option<Message> + Send + Sync + 'static,
+    {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (udp, tcp) = loop {
+            let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            if let Ok(tcp) = std::net::TcpListener::bind(udp.local_addr().unwrap()) {
+                break (udp, tcp);
+            }
+        };
+        let addr = udp.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let f = Arc::new(f);
+        udp.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let (g, st) = (f.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            while !st.load(Ordering::Relaxed) {
+                if let Ok((n, from)) = udp.recv_from(&mut buf) {
+                    let q = Message::from_vec(&buf[..n]).unwrap();
+                    if let Some(r) = g(&q, true) {
+                        udp.send_to(&r.to_vec().unwrap(), from).unwrap();
+                    }
+                }
+            }
+        });
+        tcp.set_nonblocking(true).unwrap();
+        let st = stop.clone();
+        std::thread::spawn(move || {
+            while !st.load(Ordering::Relaxed) {
+                let Ok((mut c, _)) = tcp.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                c.set_nonblocking(false).unwrap();
+                let mut len = [0u8; 2];
+                c.read_exact(&mut len).unwrap();
+                let mut buf = vec![0u8; usize::from(u16::from_be_bytes(len))];
+                c.read_exact(&mut buf).unwrap();
+                let q = Message::from_vec(&buf).unwrap();
+                if let Some(r) = f(&q, false) {
+                    let w = r.to_vec().unwrap();
+                    c.write_all(&(w.len() as u16).to_be_bytes()).unwrap();
+                    c.write_all(&w).unwrap();
+                }
+            }
+        });
+        (addr, stop)
+    }
+
+    fn reply_to(q: &Message) -> Message {
+        let mut r = Message::new(q.metadata.id, MessageType::Response, OpCode::Query);
+        r.add_query(q.queries[0].clone());
+        r
+    }
+
+    fn addr_record(q: &Message, ip: &str) -> kerndns_core::proto::rr::Record {
+        let ip: IpAddr = ip.parse().unwrap();
+        let data = match ip {
+            IpAddr::V4(a) => RData::A(a.into()),
+            IpAddr::V6(a) => RData::AAAA(a.into()),
+        };
+        kerndns_core::proto::rr::Record::from_rdata(q.queries[0].name().clone(), 60, data)
+    }
+
+    // resolve_test.go: TestSetupBootstrapReplies (CoreDNS #8778, after
+    // v1.15.0), at the lookup: a truncated UDP answer, empty or partial,
+    // is replaced by the TCP answer
+    #[test]
+    fn bootstrap_truncated_udp_retries_tcp() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        for qtype in [RecordType::A, RecordType::AAAA] {
+            for partial in [0, 1] {
+                let ips = if qtype == RecordType::A {
+                    ["192.0.2.1", "192.0.2.2"]
+                } else {
+                    ["2001:db8::1", "2001:db8::2"]
+                };
+                let tcp_queries = Arc::new(AtomicU32::new(0));
+                let n = tcp_queries.clone();
+                let (addr, stop) = bootstrap_server(move |q, udp| {
+                    let mut r = reply_to(q);
+                    if q.queries[0].query_type() == qtype {
+                        let take = if udp { partial } else { 2 };
+                        for ip in &ips[..take] {
+                            r.add_answer(addr_record(q, ip));
+                        }
+                        if udp {
+                            r.metadata.truncation = true;
+                        } else {
+                            n.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                    Some(r)
+                });
+                let got = dns_lookup("upstream.example", &[addr.to_string()]);
+                stop.store(true, Ordering::Relaxed);
+                assert_eq!(got.unwrap(), ips, "{qtype} partial={partial}");
+                assert_eq!(tcp_queries.load(Ordering::SeqCst), 1, "{qtype} partial={partial}");
+            }
+        }
+    }
+
+    // resolve_test.go: TestDnsLookupIncompleteTCP (CoreDNS #8778): an
+    // empty, failed or still truncated TCP answer gives no addresses
+    #[test]
+    fn bootstrap_incomplete_tcp() {
+        use std::sync::atomic::Ordering;
+        for qtype in [RecordType::A, RecordType::AAAA] {
+            for mode in ["empty", "closed", "truncated"] {
+                let (addr, stop) = bootstrap_server(move |q, udp| {
+                    let mut r = reply_to(q);
+                    if q.queries[0].query_type() == qtype {
+                        if !udp && mode == "closed" {
+                            return None;
+                        }
+                        if udp || mode == "truncated" {
+                            r.metadata.truncation = true;
+                            let ip = if qtype == RecordType::A {
+                                "192.0.2.99"
+                            } else {
+                                "2001:db8::99"
+                            };
+                            r.add_answer(addr_record(q, ip));
+                        }
+                    }
+                    Some(r)
+                });
+                let got = dns_lookup("upstream.example", &[addr.to_string()]);
+                stop.store(true, Ordering::Relaxed);
+                assert!(got.is_err(), "{qtype}/{mode}: {got:?}");
+            }
+        }
     }
 }
