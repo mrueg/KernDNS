@@ -179,13 +179,16 @@ impl Signer {
             let dnskey = pair.dnskey();
             let alg = dnskey.public_key().algorithm();
             z.insert(&origin, public.clone())?;
-            for dt in [DigestType::SHA1, DigestType::SHA256] {
-                let digest = dnskey.to_digest(&origin, dt).map_err(|e| e.to_string())?;
-                let cds = CDS::new(pair.tag, Some(alg), dt, digest.as_ref().to_vec());
-                let mut r = Record::from_rdata(origin.clone(), ttl, RData::DNSSEC(DNSSECRData::CDS(cds)));
-                r.dns_class = DNSClass::IN;
-                z.insert(&origin, r)?;
-            }
+            // SHA-256 only: SHA-1 DS digests are deprecated (RFC 8624);
+            // CoreDNS 1.15.0 also published a SHA-1 CDS (dropped in CoreDNS
+            // #8787, after v1.15.0)
+            let digest = dnskey
+                .to_digest(&origin, DigestType::SHA256)
+                .map_err(|e| e.to_string())?;
+            let cds = CDS::new(pair.tag, Some(alg), DigestType::SHA256, digest.as_ref().to_vec());
+            let mut r = Record::from_rdata(origin.clone(), ttl, RData::DNSSEC(DNSSECRData::CDS(cds)));
+            r.dns_class = DNSClass::IN;
+            z.insert(&origin, r)?;
             let cdnskey = CDNSKEY::with_flags(dnskey.flags(), Some(alg), dnskey.public_key().public_bytes().to_vec());
             let mut r = Record::from_rdata(origin.clone(), ttl, RData::DNSSEC(DNSSECRData::CDNSKEY(cdnskey)));
             r.dns_class = DNSClass::IN;

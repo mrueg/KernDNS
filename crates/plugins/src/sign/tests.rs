@@ -312,7 +312,14 @@ fn sign_zone() {
     let z = s.sign(SystemTime::now()).unwrap();
     let apex = z.tree.search(&n("miek.nl.")).unwrap();
     assert_eq!(apex.typ(RecordType::DS).len(), 0);
-    assert_eq!(apex.typ(RecordType::CDS).len(), 2);
+    // signer_test.go: TestSign, after CoreDNS #8787 (after v1.15.0): one
+    // CDS, SHA-256
+    let cds = apex.typ(RecordType::CDS);
+    assert_eq!(cds.len(), 1);
+    let RData::DNSSEC(DNSSECRData::CDS(cds)) = &cds[0].data else {
+        panic!("not a CDS: {:?}", cds[0])
+    };
+    assert_eq!(cds.digest_type(), DigestType::SHA256);
     assert_eq!(apex.typ(RecordType::CDNSKEY).len(), 1);
     assert_eq!(apex.typ(RecordType::DNSKEY).len(), 1);
 }
