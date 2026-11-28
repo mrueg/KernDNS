@@ -340,48 +340,39 @@ impl<'t, 'c, 'd, 'a> State<'t, 'c, 'd, 'a> {
         let val = indirect(self.eval_pipeline(dot, Some(&r.pipe))?).0;
         let mark = self.mark();
         let decl = &r.pipe.decl;
-        let mut ran = false;
-        let mut items: Vec<(Value, Value)> = Vec::new();
-        match &val {
-            Value::Int(..) | Value::Uint(..) => {
-                if decl.len() > 1 {
-                    let v = self.sprintf_v(&val);
-                    return Err(self.errorf(format!("can't use {v} to iterate over more than one variable")));
-                }
-                match &val {
-                    Value::Int(n, t) => {
-                        for i in 0..(*n).max(0) {
-                            items.push((Value::Invalid, Value::Int(i, t.clone())));
-                        }
-                    }
-                    Value::Uint(n, t) => {
-                        for i in 0..*n {
-                            items.push((Value::Invalid, Value::Uint(i, t.clone())));
-                        }
-                    }
-                    _ => {}
-                }
+        // the elements one at a time: ranging over a large integer must
+        // not allocate them all
+        let items: Box<dyn Iterator<Item = (Value, Value)>> = match &val {
+            Value::Int(..) | Value::Uint(..) if decl.len() > 1 => {
+                let v = self.sprintf_v(&val);
+                return Err(self.errorf(format!("can't use {v} to iterate over more than one variable")));
+            }
+            Value::Int(n, t) => {
+                let t = t.clone();
+                Box::new((0..(*n).max(0)).map(move |i| (Value::Invalid, Value::Int(i, t.clone()))))
+            }
+            Value::Uint(n, t) => {
+                let t = t.clone();
+                Box::new((0..*n).map(move |i| (Value::Invalid, Value::Uint(i, t.clone()))))
             }
             Value::Slice(_, s) => {
-                if let Some(s) = s {
-                    for (i, e) in s.iter().enumerate() {
-                        items.push((Value::int(i as i64), e.clone()));
-                    }
-                }
+                let elems: Vec<Value> = s.iter().flat_map(|s| s.iter().cloned()).collect();
+                Box::new(elems.into_iter().enumerate().map(|(i, e)| (Value::int(i as i64), e)))
             }
             Value::Map(_, m) => {
-                if let Some(m) = m {
-                    for (k, v) in m.iter() {
-                        items.push((Value::str(k), v.clone()));
-                    }
-                }
+                let entries: Vec<(Value, Value)> = m
+                    .iter()
+                    .flat_map(|m| m.iter().map(|(k, v)| (Value::str(k), v.clone())))
+                    .collect();
+                Box::new(entries.into_iter())
             }
-            Value::Invalid => {}
+            Value::Invalid => Box::new(std::iter::empty()),
             v => {
                 let s = self.sprintf_v(v);
                 return Err(self.errorf(format!("range can't iterate over {s}")));
             }
-        }
+        };
+        let mut ran = false;
         for (index, elem) in items {
             ran = true;
             if !decl.is_empty() {
