@@ -77,5 +77,23 @@ mod tests {
         assert!(setup_err(&Setup, "reload 1s").contains("greater or equal to 2s"));
         assert!(setup_err(&Setup, "reload 10s 500ms").contains("jitter value must be 0"));
         assert!(setup_err(&Setup, "reload 1 2 3").contains("Wrong argument count"));
+
+        // INTERVAL ± JITTER/2, drawn at setup; jitter 0 disables it
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..20 {
+            assert!(setup_ok(&Setup, "reload 10s 4s"));
+            let i = kerndns_core::reload::interval().unwrap();
+            assert!(i >= Duration::from_secs(8) && i < Duration::from_secs(12), "{i:?}");
+            seen.insert(i);
+        }
+        assert!(seen.len() > 1, "jitter not applied");
+        // jitter is capped at INTERVAL/2
+        for _ in 0..20 {
+            assert!(setup_ok(&Setup, "reload 4s 10s"));
+            let i = kerndns_core::reload::interval().unwrap();
+            assert!(i >= Duration::from_secs(3) && i < Duration::from_secs(5), "{i:?}");
+        }
+        assert!(setup_ok(&Setup, "reload 10s 0"));
+        assert_eq!(kerndns_core::reload::interval(), Some(Duration::from_secs(10)));
     }
 }
