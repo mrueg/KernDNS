@@ -506,6 +506,7 @@ strings) are not repeated.
 | `loadbalance` | `prefer` inside a `weighted` block is accepted; CoreDNS rejects it | not done: harmless |
 | `grpc` | an upstream with a scheme other than `dns://`/`unix://` is a setup error (see above) | not done, deliberate |
 | `erratic` | readiness is per plugin name, not per server block | not done: only visible with `erratic` in several blocks |
+| `header` | several `header` blocks in one server block: only the first block with rules was applied, the others were accepted and ignored; now their rules are combined in order (a later rule for the same flag wins) | done, follows CoreDNS #8746 (after v1.15.0) |
 
 ## Kubernetes plugin port (M2)
 

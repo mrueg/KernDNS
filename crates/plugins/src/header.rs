@@ -7,7 +7,8 @@
 //! }
 //! ```
 //!
-//! FLAG is `aa`, `ra` or `rd`.
+//! FLAG is `aa`, `ra` or `rd`. The rules of several `header` blocks are
+//! combined in order.
 
 use std::sync::Arc;
 
@@ -65,6 +66,41 @@ fn apply(h: &mut Metadata, rules: &[Rule]) {
     }
 }
 
+/// The query and response rules of every `header` block, in order: a
+/// later rule for the same flag wins. CoreDNS 1.15.0 kept only the first
+/// block with rules (fixed in CoreDNS #8746, after v1.15.0).
+fn parse(c: &mut Controller<'_>) -> Result<(Vec<Rule>, Vec<Rule>), SetupError> {
+    let err = |m: String| SetupError::new("header", format!("setting up rule: {m}"));
+    let (mut query, mut response) = (Vec::new(), Vec::new());
+    while c.next() {
+        while c.next_block() {
+            let selector = c.val().to_ascii_lowercase();
+            if selector != "query" && selector != "response" {
+                return Err(SetupError::new(
+                    "header",
+                    format!("setting up rule: invalid selector={selector} should be query or response"),
+                ));
+            }
+            let action = if c.next_arg() {
+                c.val().to_string()
+            } else {
+                String::new()
+            };
+            let args = c.remaining_args();
+            let rules = new_rules(&action, &args).map_err(err)?;
+            if selector == "response" {
+                response.extend(rules);
+            } else {
+                query.extend(rules);
+            }
+        }
+    }
+    if query.is_empty() && response.is_empty() {
+        return Err(c.arg_err());
+    }
+    Ok((query, response))
+}
+
 pub struct Setup;
 
 impl PluginFactory for Setup {
@@ -73,37 +109,7 @@ impl PluginFactory for Setup {
     }
 
     fn setup(&self, c: &mut Controller<'_>) -> Result<(), SetupError> {
-        let err = |m: String| SetupError::new("header", format!("setting up rule: {m}"));
-        let (mut query, mut response) = (Vec::new(), Vec::new());
-        while c.next() {
-            while c.next_block() {
-                let selector = c.val().to_ascii_lowercase();
-                if selector != "query" && selector != "response" {
-                    return Err(SetupError::new(
-                        "header",
-                        format!("setting up rule: invalid selector={selector} should be query or response"),
-                    ));
-                }
-                let action = if c.next_arg() {
-                    c.val().to_string()
-                } else {
-                    String::new()
-                };
-                let args = c.remaining_args();
-                let rules = new_rules(&action, &args).map_err(err)?;
-                if selector == "response" {
-                    response.extend(rules);
-                } else {
-                    query.extend(rules);
-                }
-            }
-            if !query.is_empty() || !response.is_empty() {
-                break;
-            }
-        }
-        if query.is_empty() && response.is_empty() {
-            return Err(c.arg_err());
-        }
+        let (query, response) = parse(c)?;
         let (query, response) = (Arc::new(query), Arc::new(response));
         c.add_plugin(move |next| {
             Arc::new(Header {
@@ -160,6 +166,7 @@ mod tests {
     use super::*;
     use crate::testutil::*;
     use crate::whoami::Whoami;
+    use kerndns_core::proto::op::{MessageType, OpCode};
     use kerndns_core::proto::rr::RecordType;
 
     #[test]
@@ -170,6 +177,31 @@ mod tests {
         assert!(setup_err(&Setup, "header {\n response toggle aa\n}").contains("unknown flag action=toggle"));
         assert!(setup_err(&Setup, "header {\n response set ad\n}").contains("unknown/unsupported flag=ad"));
         assert!(setup_err(&Setup, "header {\n response set\n}").contains("at least one"));
+    }
+
+    // setup_test.go: TestParseMultipleBlocks (CoreDNS #8746, after v1.15.0)
+    #[test]
+    fn parse_multiple_blocks() {
+        let input = "header {\n query set rd\n}\nheader {\n response set aa\n response clear ra\n}";
+        let (query, response) = with_controller("header", input, parse).unwrap();
+        let rule = |flag, state| Rule { flag, state };
+        assert_eq!(query, [rule(Flag::Rd, true)]);
+        assert_eq!(response, [rule(Flag::Aa, true), rule(Flag::Ra, false)]);
+    }
+
+    // setup_test.go: TestParseMultipleBlocksSameFlag
+    #[test]
+    fn parse_multiple_blocks_same_flag() {
+        for (input, want) in [
+            ("header {\n response set aa\n}\nheader {\n response clear aa\n}", false),
+            ("header {\n response clear aa\n}\nheader {\n response set aa\n}", true),
+        ] {
+            let (_, response) = with_controller("header", input, parse).unwrap();
+            let mut h = Metadata::new(1, MessageType::Response, OpCode::Query);
+            h.authoritative = !want;
+            apply(&mut h, &response);
+            assert_eq!(h.authoritative, want, "{input}");
+        }
     }
 
     #[tokio::test]
