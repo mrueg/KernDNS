@@ -93,14 +93,19 @@ async fn check(server: &UdpSocket, target: IpAddr, from: IpAddr) {
 const LO4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const ANY4: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
 
+/// Where to send to [`second_v4`] from: 127.0.0.1, so a reply the route
+/// picks the source of would come from 127.0.0.1. Windows doesn't route
+/// from 127.0.0.1 to its other addresses (WSAENETUNREACH): there the peer
+/// is on the same address, as in CoreDNS's test.
+const SECOND_PEER: IpAddr = if cfg!(windows) { ANY4 } else { LO4 };
+
 #[tokio::test]
 async fn wildcard4() {
     let server = wildcard(false, false).unwrap();
     assert!(pktinfo::enable(&server));
     check(&server, LO4, ANY4).await;
-    // the route to the peer on 127.0.0.1 would pick 127.0.0.1 as source
     match second_v4() {
-        Some(ip) => check(&server, ip, LO4).await,
+        Some(ip) => check(&server, ip, SECOND_PEER).await,
         None => eprintln!("skipped: no second local IPv4 address"),
     }
 }
@@ -141,7 +146,7 @@ async fn dual_stack() {
     .await;
     check(&server, LO4, ANY4).await;
     match second_v4() {
-        Some(ip) => check(&server, ip, LO4).await,
+        Some(ip) => check(&server, ip, SECOND_PEER).await,
         None => eprintln!("skipped: no second local IPv4 address"),
     }
 }
