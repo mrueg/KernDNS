@@ -134,7 +134,7 @@ async fn failed_reload_rolls_back_to_running_config() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (ok, missed) = hammer.finish().await;
     assert!(matches!(err, StartError::Other(_)), "{err:?}");
-    assert!(err.to_string().starts_with("plugin/pprof: "), "{err}");
+    assert!(err.to_string().starts_with("listen tcp 127.0.0.1:"), "{err}");
     assert!(ok > 10, "{ok} answers");
     assert_eq!(missed, 0, "old listener missed queries during the failed reload");
 

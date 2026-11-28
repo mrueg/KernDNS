@@ -287,7 +287,9 @@ impl PluginFactory for Setup {
                 if let Some(p) = pathers.get(&mw) {
                     let _ = func.set(p);
                 } else if handlers.contains(&mw) {
-                    return Err(format!("{mw} does not implement the AutoPather interface"));
+                    return Err(format!(
+                        "plugin/autopath: {mw} does not implement the AutoPather interface"
+                    ));
                 }
                 Ok(())
             });
@@ -654,7 +656,7 @@ mod tests {
         // loaded, but not an AutoPather
         assert_eq!(
             startup("autopath @whoami", &["whoami"], false).err().as_deref(),
-            Some("whoami does not implement the AutoPather interface")
+            Some("plugin/autopath: whoami does not implement the AutoPather interface")
         );
 
         // not loaded at all: no autopath, no error

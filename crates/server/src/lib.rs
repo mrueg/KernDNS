@@ -124,10 +124,12 @@ impl Instance {
             restart_failed_hooks: plan.hooks.restart_failed,
         };
         inst.shutdown_hooks = plan.hooks.shutdown;
-        for (name, hook) in plan.hooks.startup {
+        // caddy returns a startup hook's error as is; hooks that want a
+        // `plugin/NAME: ` prefix add it themselves, as in CoreDNS
+        for (_, hook) in plan.hooks.startup {
             if let Err(e) = hook() {
                 inst.stop().await;
-                return Err(StartError::Other(format!("plugin/{name}: {e}")));
+                return Err(StartError::Other(e));
             }
         }
         for r in &inst.running {
@@ -181,8 +183,8 @@ impl Instance {
             }
             check_transports(&listeners)?;
             started = true;
-            for (name, hook) in startup {
-                hook().map_err(|e| StartError::Other(format!("plugin/{name}: {e}")))?;
+            for (_, hook) in startup {
+                hook().map_err(StartError::Other)?;
             }
             // bind what's new; kept listeners already have their sockets
             let mut fresh: Vec<Running> = Vec::new();

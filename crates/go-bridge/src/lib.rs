@@ -417,8 +417,8 @@ impl PluginFactory for GoFactory {
             .bridge
             .setup(self.name, &text, &keys, &root)
             .map_err(|e| SetupError::new(self.name, e.strip_prefix(&prefix).unwrap_or(&e)))?;
-        let (b, name) = (self.bridge.clone(), self.name);
-        c.on_startup(move || b.startup(h).map_err(|e| format!("plugin/{name}: {e}")));
+        let b = self.bridge.clone();
+        c.on_startup(move || b.startup(h));
         let b = self.bridge.clone();
         c.on_shutdown(move || b.shutdown(h));
         let b = self.bridge.clone();

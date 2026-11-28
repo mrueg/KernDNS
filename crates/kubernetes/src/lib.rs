@@ -1066,7 +1066,9 @@ impl PluginFactory for Setup {
         c.on_startup(move || {
             *k2.local_ips.write().unwrap() = bound_ips(&listen_hosts);
             // connecting is async; startup hooks run inside the runtime
+            // CoreDNS connects in setup, so its errors carry the plugin's name
             tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(start_api(&k2, cs, &t2)))
+                .map_err(|e| format!("plugin/kubernetes: {e}"))
         });
         c.on_shutdown(move || {
             for t in tasks.lock().unwrap().drain(..) {
