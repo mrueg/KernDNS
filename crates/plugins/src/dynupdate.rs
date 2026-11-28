@@ -207,7 +207,7 @@ impl Limits {
 fn read_seed(path: &Path, origin: &str, limits: &Limits) -> Result<Vec<Record>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("opening zone file {:?}: {e}", path.display()))?;
     let o = Name::from_ascii(origin).map_err(|e| e.to_string())?;
-    let data = zone::parse(&text, &o, path, 0).map_err(|e| format!("parsing zone file {:?}: {e}", path.display()))?;
+    let data = zone::parse(&text, &o, path, -1).map_err(|e| format!("parsing zone file {:?}: {e}", path.display()))?;
     let mut records = data
         .apex
         .records()
