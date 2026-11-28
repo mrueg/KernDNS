@@ -1192,9 +1192,16 @@ impl Reverse<'_> {
         }
         let [ns, an, ex] = sections;
         (m.authorities, m.answers, m.additionals) = (ns, an, ex);
-        if !any {
+        // CoreDNS keeps the OPT record in the additional section, so the
+        // rules also run once for it: the message-level ones (rcode, edns0
+        // revert) take effect even without other records. Without any
+        // record only the rcode rules run (`rewriteMsg`).
+        let opt = m.edns.is_some();
+        if opt || !any {
             for r in &rules {
-                if let RespRule::Rcode(..) = r {
+                if matches!(r, RespRule::Rcode(..))
+                    || (opt && matches!(r, RespRule::EdnsRemove(_) | RespRule::EdnsReplace(..)))
+                {
                     r.apply_rr(&mut m, &mut Record::update0(Name::root(), 0, RecordType::A));
                 }
             }
@@ -1584,6 +1591,36 @@ mod tests {
         assert_eq!(
             e.option(EdnsCode::from(0xffee)),
             Some(&EdnsOption::Unknown(0xffee, b"old".to_vec()))
+        );
+    }
+
+    /// `revert` also applies to a response without records: CoreDNS reverts
+    /// on the OPT record in the additional section (an upstream echoing the
+    /// request's options).
+    #[tokio::test]
+    async fn edns0_revert_without_records() {
+        let echo = |r: &Request| {
+            let mut m = r.reply();
+            m.edns = r.msg.edns.clone();
+            m
+        };
+        let h = rewrite_of(&["edns0 local set 0xffee abcdef revert"], reply(echo));
+        let (_, w) = serve(&h, &query("x.example.", RecordType::A, "10.0.0.1:53")).await;
+        assert!(w.msgs[0].answers.is_empty());
+        let e = w.msgs[0].edns.as_ref().unwrap();
+        assert_eq!(e.option(EdnsCode::from(0xffee)), None);
+
+        let h = rewrite_of(&["edns0 local replace 0xffee abcdef revert"], reply(echo));
+        let mut q = query("x.example.", RecordType::A, "10.0.0.1:53");
+        let mut opt = Edns::new();
+        opt.options_mut()
+            .insert(EdnsOption::Unknown(0xffee, b"foobar".to_vec()));
+        q.msg.edns = Some(opt);
+        let (_, w) = serve(&h, &q).await;
+        let e = w.msgs[0].edns.as_ref().unwrap();
+        assert_eq!(
+            e.option(EdnsCode::from(0xffee)),
+            Some(&EdnsOption::Unknown(0xffee, b"foobar".to_vec()))
         );
     }
 }

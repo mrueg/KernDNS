@@ -477,7 +477,7 @@ option by option (README, `setup.go`) and in its handler with CoreDNS
 1.15.0. Plugins not listed have no known gap: `acl`, `any`, `auto`,
 `autopath`, `bufsize`, `dns64`, `dnstap`, `file`, `geoip`, `grpc_server`,
 `header`, `hosts`, `https`, `https3`, `local`, `metadata`, `minimal`,
-`nsid`, `on`, `quic`, `ready`, `rewrite`, `root`, `secondary`, `shed`,
+`nsid`, `on`, `quic`, `ready`, `root`, `secondary`, `shed`,
 `sign`, `siit`, `trace`, `transfer`, `whoami`. Deliberate differences
 described elsewhere in this plan (`pprof`'s Go profiles, `trace`'s B3
 headers, `on`'s hooks on reload, `shed` needing a restart, the `version`
@@ -545,6 +545,7 @@ strings) are not repeated.
 | `cache` | a cached SERVFAIL's lifetime (`servfail DURATION`) was cut to whole seconds: `servfail 500ms` expired at once and `1.5s` after one second. Now SERVFAIL entries (written, or from a backend error) keep the exact lifetime for freshness and stale serving; TTLs on the wire and other responses still count whole seconds | done, follows CoreDNS #8756 (after v1.15.0) |
 | `forward` | the bootstrap lookup of a hostname upstream through `resolver` took a truncated UDP answer as it was (no addresses, or only some); now it asks the same resolver again over TCP and uses that answer, and a failed or still truncated TCP answer gives no addresses | done, follows CoreDNS #8778 (after v1.15.0) |
 | `hosts`, `kubernetes`, `k8s_external` (reverse lookups) | an `ip6.arpa` name with a `+` as its last nibble was read as an address: the nibbles were parsed with `u128::from_str_radix`, which takes a leading sign. Every label must now be one hex digit | done, follows CoreDNS #8712 (after v1.15.0), which rejects malformed `ip6.arpa` names |
+| `rewrite` | `edns0 ... revert` didn't revert when the response had no records: CoreDNS keeps the OPT record in the additional section, so its per-record revert also runs for the OPT record itself (with an upstream that echoes the request's options, the rewritten option reached the client) | done |
 
 ## Kubernetes plugin port (M2)
 
