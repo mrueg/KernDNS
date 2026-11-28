@@ -211,6 +211,7 @@ fn setup(
         configs.push(cfg);
     }
 
+    let mut enabled: Vec<[String; 4]> = Vec::new();
     for cfg in &mut configs {
         add_to_all_blocks(cfg, &hooks.all_blocks);
         kerndns_core::plugin::BlockHandlers::fill(cfg);
@@ -221,18 +222,41 @@ fn setup(
             } else {
                 cfg.listen_hosts.clone()
             };
+            let view = cfg.view_name.clone().unwrap_or_default();
             for key in &cfg.keys {
                 for h in &hosts {
                     let host = if h.contains(':') { format!("[{h}]") } else { h.clone() };
                     let server = format!("{}://{}:{}", key.transport, host, key.port);
                     for (name, _) in &cfg.plugins {
-                        kerndns_core::metrics::PLUGIN_ENABLED
-                            .with_label_values(&[&server, &key.zone, "", name])
-                            .set(1.0);
+                        enabled.push([server.clone(), key.zone.clone(), view.clone(), name.to_string()]);
                     }
                 }
             }
         }
+    }
+    if !enabled.is_empty() {
+        // like CoreDNS's prometheus setup: set on startup (and again when
+        // a reload failed), cleared when a reload starts, so plugins the
+        // new configuration drops disappear
+        let enabled = Arc::new(enabled);
+        let set = move || {
+            for l in enabled.iter() {
+                kerndns_core::metrics::PLUGIN_ENABLED
+                    .with_label_values(&[&l[0], &l[1], &l[2], &l[3]])
+                    .set(1.0);
+            }
+            Ok(())
+        };
+        let again = set.clone();
+        hooks.startup.push(("prometheus", Box::new(set)));
+        hooks.restart_failed.push(("prometheus", Arc::new(again)));
+        hooks.restart.push((
+            "prometheus",
+            Arc::new(|| {
+                kerndns_core::metrics::PLUGIN_ENABLED.reset();
+                Ok(())
+            }),
+        ));
     }
 
     Ok(Plan {
