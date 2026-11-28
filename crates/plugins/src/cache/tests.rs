@@ -566,6 +566,82 @@ async fn servfail_on_timeout() {
     assert_eq!(m.unwrap().metadata.response_code, ResponseCode::ServFail);
 }
 
+/// TestCacheServfailDuration (CoreDNS #8756, after v1.15.0): a SERVFAIL
+/// is cached for its sub-second lifetime, written or from a backend error,
+/// with and without stale verification, and the backend is asked again
+/// once it ends. The clock here is the real one plus an offset, so the
+/// checks keep 50ms away from the edges instead of Go's nanosecond.
+#[tokio::test]
+async fn servfail_duration() {
+    let ms = Duration::from_millis;
+    for written in [false, true] {
+        for stale in [false, true] {
+            for d in [ms(500), ms(1500), secs(5)] {
+                let name = format!("written={written} stale={stale} {d:?}");
+                let calls = Arc::new(AtomicU32::new(0));
+                let (c, sw) = new_cache(|c| {
+                    c.failttl = d;
+                    if stale {
+                        c.stale_up_to = MIN;
+                        c.verify_stale = true;
+                    }
+                });
+                let n = calls.clone();
+                sw.set(func(move |r| {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    if written {
+                        let mut m = r.error_reply(ResponseCode::ServFail);
+                        m.authorities = vec![soa(300)];
+                        (Some(m), Ok(ResponseCode::ServFail))
+                    } else {
+                        (None, Err(PluginError::servfail("test", "upstream timeout")))
+                    }
+                }));
+                let req = q("example.org.");
+                let (res, _) = ask(&c, &req).await;
+                assert_eq!(rcode(&res), ResponseCode::ServFail, "{name}");
+                assert_eq!(calls.load(Ordering::SeqCst), 1, "{name}");
+
+                for elapsed in [Duration::ZERO, d / 2, d - ms(50)] {
+                    c.core.clock.set(elapsed);
+                    let (res, m) = ask(&c, &req).await;
+                    assert_eq!(res.unwrap(), ResponseCode::NoError, "{name} at {elapsed:?}");
+                    assert_eq!(calls.load(Ordering::SeqCst), 1, "{name} at {elapsed:?}");
+                    let m = m.unwrap();
+                    assert_eq!(
+                        m.metadata.response_code,
+                        ResponseCode::ServFail,
+                        "{name} at {elapsed:?}"
+                    );
+                    if written {
+                        let ttl = (d.as_secs() - elapsed.as_secs()) as u32;
+                        assert_eq!(m.authorities.len(), 1, "{name} at {elapsed:?}");
+                        assert_eq!(m.authorities[0].ttl, ttl, "{name} at {elapsed:?}");
+                    }
+                }
+
+                // once the lifetime ends a healthy backend is asked again
+                let n = calls.clone();
+                sw.set(func(move |r| {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    let mut m = r.reply();
+                    m.answers = vec![rr(&format!("{} 300 IN A 127.0.0.53", r.qname()))];
+                    (Some(m), Ok(ResponseCode::NoError))
+                }));
+                c.core.clock.set(d + ms(50));
+                for _ in 0..2 {
+                    let (res, m) = ask(&c, &req).await;
+                    assert_eq!(res.unwrap(), ResponseCode::NoError, "{name} after");
+                    assert_eq!(calls.load(Ordering::SeqCst), 2, "{name} after");
+                    let m = m.unwrap();
+                    assert_eq!(m.metadata.response_code, ResponseCode::NoError, "{name} after");
+                    assert_eq!(m.answers.len(), 1, "{name} after");
+                }
+            }
+        }
+    }
+}
+
 /// TestCacheServfailOnTimeoutDisabled.
 #[tokio::test]
 async fn servfail_on_timeout_disabled() {

@@ -514,6 +514,7 @@ strings) are not repeated.
 | `erratic` | `truncate AMOUNT` tested `query & AMOUNT == 0` (a bitwise and), so `truncate 5` truncated 1 in 2 queries and `truncate 3` 1 in 4; now 1 in AMOUNT, like `drop` and `delay` | done, follows CoreDNS #8692 (after v1.15.0) |
 | `erratic` | a bare `drop` next to `delay` or `truncate` dropped nothing (the "no drop keyword" reset ignored it); now it keeps the default of 1 in 2 | done, follows CoreDNS #8748 (after v1.15.0) |
 | `sign` | each key got a SHA-1 and a SHA-256 CDS; SHA-1 DS digests are deprecated (RFC 8624), so only the SHA-256 CDS is published | done, follows CoreDNS #8787 (after v1.15.0) |
+| `cache` | a cached SERVFAIL's lifetime (`servfail DURATION`) was cut to whole seconds: `servfail 500ms` expired at once and `1.5s` after one second. Now SERVFAIL entries (written, or from a backend error) keep the exact lifetime for freshness and stale serving; TTLs on the wire and other responses still count whole seconds | done, follows CoreDNS #8756 (after v1.15.0) |
 
 ## Kubernetes plugin port (M2)
 
