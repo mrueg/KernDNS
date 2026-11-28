@@ -68,9 +68,9 @@ impl Handler for Erratic {
         let nr = self.q.fetch_add(1, Ordering::SeqCst);
         let drop = self.drop > 0 && nr.is_multiple_of(self.drop);
         let delay = self.delay > 0 && nr.is_multiple_of(self.delay);
-        // CoreDNS tests `queryNr&e.truncate == 0` (a bitwise and, not a
-        // modulo); kept as is so the same queries are truncated.
-        let trunc = self.truncate > 0 && nr & self.truncate == 0;
+        // CoreDNS 1.15.0 tested `queryNr&e.truncate == 0`, a bitwise and;
+        // CoreDNS #8692 (after v1.15.0) made it 1 per AMOUNT like the rest
+        let trunc = self.truncate > 0 && nr.is_multiple_of(self.truncate);
 
         let mut m = req.reply();
         m.metadata.authoritative = true;
@@ -384,13 +384,26 @@ mod tests {
             truncate: 2,
             ..Default::default()
         };
-        // with CoreDNS's bitwise test, queries 0, 1, 4, 5, ... are truncated
-        for want in [true, true, false, false, true] {
+        for want in [true, false, true, false, true] {
             let (rc, w) = serve(&e, &query("example.org.", RecordType::A, "10.0.0.1:53")).await;
             assert_eq!(rc.unwrap(), ResponseCode::NoError);
             let m = w.msg().unwrap();
             assert_eq!(m.metadata.truncation, want);
             assert_eq!(m.answers.len(), 1);
+        }
+    }
+
+    // erratic_test.go: TestErraticTruncateThree (CoreDNS #8692, after
+    // v1.15.0)
+    #[tokio::test]
+    async fn truncates_one_in_three() {
+        let e = Erratic {
+            truncate: 3,
+            ..Default::default()
+        };
+        for i in 0..6 {
+            let (_, w) = serve(&e, &query("example.org.", RecordType::A, "10.0.0.1:53")).await;
+            assert_eq!(w.msg().unwrap().metadata.truncation, i % 3 == 0, "query {i}");
         }
     }
 
