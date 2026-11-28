@@ -7,6 +7,8 @@ use std::process::ExitCode;
 use kerndns_plugins::pluginmetrics as pm;
 use kerndns_server::{Instance, Options};
 
+mod upgrade;
+
 const USAGE: &str = "Usage of kerndns:
   -bridge string
         Go bridge library with CoreDNS plugins (default $KERNDNS_BRIDGE)
@@ -133,7 +135,7 @@ fn version_string() -> String {
 }
 
 /// Header of a Corefile frame on standard input with `-control`.
-const FRAME_HEADER: &str = "KERNDNS_COREFILE ";
+pub(crate) const FRAME_HEADER: &str = "KERNDNS_COREFILE ";
 
 /// The next `-control` Corefile from `r`, or `None` at end of input.
 fn read_frame(r: &mut impl BufRead) -> Result<Option<String>, String> {
@@ -144,17 +146,19 @@ fn read_frame(r: &mut impl BufRead) -> Result<Option<String>, String> {
     {
         return Ok(None);
     }
+    read_frame_body(header.trim_end(), r).map(Some)
+}
+
+/// The Corefile after the frame header `header`.
+pub(crate) fn read_frame_body(header: &str, r: &mut impl Read) -> Result<String, String> {
     let len: usize = header
-        .trim_end()
         .strip_prefix(FRAME_HEADER)
         .and_then(|n| n.parse().ok())
-        .ok_or_else(|| format!("bad Corefile header on stdin: {:?}", header.trim_end()))?;
+        .ok_or_else(|| format!("bad Corefile header on stdin: {header:?}"))?;
     let mut buf = vec![0; len];
     r.read_exact(&mut buf)
         .map_err(|e| format!("reading Corefile from stdin: {e}"))?;
-    String::from_utf8(buf)
-        .map(Some)
-        .map_err(|_| "Corefile on stdin is not UTF-8".to_string())
+    String::from_utf8(buf).map_err(|_| "Corefile on stdin is not UTF-8".to_string())
 }
 
 fn read_corefile(flags: &Flags, port: &str) -> Result<(String, String), String> {
@@ -253,7 +257,22 @@ fn main() -> ExitCode {
     }
 
     let port = flags.dns_port.clone().unwrap_or_else(|| "53".into());
-    let (corefile, path) = match read_corefile(&flags, &port) {
+    // an upgrade gets the running Corefile and the listening sockets from
+    // the process it replaces (caddy's `LoadCaddyfile` with `IsUpgrade()`)
+    let mut parent = None;
+    let read = if upgrade::is_upgrade() {
+        // the user who started the old process may be gone: fatal errors
+        // go to the process log, like `mustLogFatal`
+        kerndns_core::log::set_fatal_stdout(true);
+        upgrade::receive().map(|t| {
+            kerndns_server::inherit(t.sockets);
+            parent = Some(t.success);
+            (t.corefile, t.path)
+        })
+    } else {
+        read_corefile(&flags, &port)
+    };
+    let (corefile, path) = match read {
         Ok(c) => c,
         Err(e) => {
             kerndns_core::log::fatal(&e);
@@ -268,10 +287,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    rt.block_on(run(flags, corefile, path, port, registry))
+    rt.block_on(run(flags, corefile, path, port, registry, parent))
 }
 
-async fn run(flags: Flags, corefile: String, path: String, port: String, registry: kerndns_core::Registry) -> ExitCode {
+async fn run(
+    flags: Flags,
+    corefile: String,
+    path: String,
+    port: String,
+    registry: kerndns_core::Registry,
+    parent: Option<std::os::fd::OwnedFd>,
+) -> ExitCode {
     // like caddy.TrapSignals, before anything starts
     let mut sig = Signals::new(flags.pidfile.clone());
     let opts = Options { dns_port: port };
@@ -298,6 +324,10 @@ async fn run(flags: Flags, corefile: String, path: String, port: String, registr
             return ExitCode::FAILURE;
         }
     };
+    kerndns_server::drop_inherited();
+    if let Some(fd) = parent {
+        upgrade::signal_parent(fd);
+    }
 
     if let Some(pidfile) = &flags.pidfile
         && let Err(e) = std::fs::write(pidfile, format!("{}\n", std::process::id()))
@@ -334,7 +364,16 @@ async fn run(flags: Flags, corefile: String, path: String, port: String, registr
     });
 
     let report = flags.report_listeners;
-    let stop = serve_until_shutdown(&mut inst, &mut sig, hash, &path, &opts, &registry, control, report).await;
+    let stop = serve_until_shutdown(
+        &mut inst, &mut sig, hash, &path, corefile, &opts, &registry, control, report,
+    )
+    .await;
+    if stop == Stop::Upgraded {
+        // caddy's `Stop`: the servers only, no shutdown callbacks; the
+        // pidfile is the new process's now
+        inst.stop_servers().await;
+        return ExitCode::SUCCESS;
+    }
     if stop == Stop::Quit {
         // only caddy's OnProcessExit, no shutdown callbacks
         sig.process_exit();
@@ -562,9 +601,8 @@ fn go_json_string(out: &mut String, s: &str) {
 
 /// The signals caddy traps (`TrapSignals`, `sigtrap.go` and
 /// `sigtrap_posix.go`): SIGTERM and SIGINT shut down, SIGQUIT quits at
-/// once, SIGUSR1 reloads, SIGHUP is ignored. SIGUSR2 upgrades the binary
-/// in caddy, which KernDNS doesn't do; it is logged and otherwise ignored
-/// rather than killing the process.
+/// once, SIGUSR1 reloads, SIGHUP is ignored, SIGUSR2 upgrades the binary
+/// (see [`upgrade`]).
 struct Signals {
     term: tokio::signal::unix::Signal,
     int: tokio::signal::unix::Signal,
@@ -581,6 +619,17 @@ enum Stop {
     Term,
     Int,
     Quit,
+    /// A new process took over (SIGUSR2).
+    Upgraded,
+}
+
+/// A signal for the running server.
+enum Sig {
+    Stop(Stop),
+    /// SIGUSR1
+    Reload,
+    /// SIGUSR2
+    Upgrade,
 }
 
 impl Signals {
@@ -605,32 +654,36 @@ impl Signals {
         }
     }
 
-    /// The next signal that stops the process, logged as caddy does, or
-    /// `None` for SIGUSR1 if `reload` is set; SIGHUP and SIGUSR2 are dealt
-    /// with on the way.
-    async fn next(&mut self, reload: bool) -> Option<Stop> {
+    /// The next signal for the running server, logged as caddy does if it
+    /// stops the process; SIGUSR1 and SIGUSR2 only if `running`, SIGHUP is
+    /// dealt with on the way.
+    async fn next(&mut self, running: bool) -> Sig {
         loop {
             tokio::select! {
                 _ = self.term.recv() => {
                     kerndns_core::info!("SIGTERM: Shutting down servers then terminating");
-                    return Some(Stop::Term);
+                    return Sig::Stop(Stop::Term);
                 }
                 _ = self.int.recv() => {
                     kerndns_core::info!("SIGINT: Shutting down");
                     // caddy runs OnProcessExit before the shutdown callbacks on SIGINT
                     self.process_exit();
-                    return Some(Stop::Int);
+                    return Sig::Stop(Stop::Int);
                 }
                 _ = self.quit.recv() => {
                     kerndns_core::info!("SIGQUIT: Quitting process immediately");
-                    return Some(Stop::Quit);
+                    return Sig::Stop(Stop::Quit);
                 }
-                _ = self.usr1.recv(), if reload => return None,
-                _ = self.hup.recv() => {}
+                _ = self.usr1.recv(), if running => return Sig::Reload,
                 _ = self.usr2.recv() => {
+                    if running {
+                        return Sig::Upgrade;
+                    }
+                    // caddy's getCurrentCaddyfile before the first instance runs
                     kerndns_core::info!("SIGUSR2: Upgrading");
-                    kerndns_core::error!("SIGUSR2: upgrading: not supported by KernDNS");
+                    kerndns_core::error!("SIGUSR2: upgrading: no server instances are fully running");
                 }
+                _ = self.hup.recv() => {}
             }
         }
     }
@@ -638,7 +691,7 @@ impl Signals {
     /// The next signal that stops the process, while it starts.
     async fn stop(&mut self) -> Stop {
         loop {
-            if let Some(stop) = self.next(false).await {
+            if let Sig::Stop(stop) = self.next(false).await {
                 return stop;
             }
         }
@@ -693,6 +746,8 @@ async fn serve_until_shutdown(
     sig: &mut Signals,
     mut hash: Option<String>,
     path: &str,
+    // the running configuration's Corefile, for an upgrade
+    mut current: String,
     opts: &Options,
     registry: &kerndns_core::Registry,
     mut control: Option<tokio::sync::mpsc::UnboundedReceiver<Result<Option<String>, String>>>,
@@ -728,11 +783,19 @@ async fn serve_until_shutdown(
             }
         };
         let force = tokio::select! {
-            stop = sig.next(true) => match stop {
-                Some(stop) => return stop,
-                None => {
+            s = sig.next(true) => match s {
+                Sig::Stop(stop) => return stop,
+                Sig::Reload => {
                     kerndns_core::info!("SIGUSR1: Reloading");
                     true
+                }
+                Sig::Upgrade => {
+                    kerndns_core::info!("SIGUSR2: Upgrading");
+                    match upgrade::upgrade(inst, path, &current).await {
+                        Ok(()) => return Stop::Upgraded,
+                        Err(e) => kerndns_core::error!("SIGUSR2: upgrading: {e}"),
+                    }
+                    continue;
                 }
             },
             _ = tick => {
@@ -749,6 +812,7 @@ async fn serve_until_shutdown(
                         kerndns_core::info!("Reloading");
                         match reload(inst, &text, path, opts, registry).await.1 {
                             Ok(()) => {
+                                current = text;
                                 kerndns_core::info!("Reloading complete");
                                 if report {
                                     report_listeners(inst);
@@ -812,6 +876,7 @@ async fn serve_until_shutdown(
         }
         match res {
             Ok(()) => {
+                current = text;
                 if force {
                     hash = loaded.or(new_hash);
                 }

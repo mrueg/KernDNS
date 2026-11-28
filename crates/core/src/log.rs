@@ -90,9 +90,26 @@ pub fn print(msg: std::fmt::Arguments<'_>) {
     }
 }
 
+static FATAL_STDOUT: AtomicBool = AtomicBool::new(false);
+
+/// Send [`fatal`] errors to stdout, the process log: `mustLogFatal` only
+/// switches to stderr if the process isn't an upgrade, whose user may be
+/// gone.
+pub fn set_fatal_stdout(on: bool) {
+    FATAL_STDOUT.store(on, Ordering::Relaxed);
+}
+
 /// A startup error on stderr, like CoreDNS's `mustLogFatal`: the bare
 /// message in text mode, a `FATAL` record in JSON mode.
 pub fn fatal(msg: &str) {
+    if FATAL_STDOUT.load(Ordering::Relaxed) {
+        if is_json() {
+            write_json(&mut std::io::stdout().lock(), "FATAL", msg, &[]);
+        } else {
+            let _ = writeln!(std::io::stdout().lock(), "{msg}");
+        }
+        return;
+    }
     if is_json() {
         write_json(&mut std::io::stderr().lock(), "FATAL", msg, &[]);
     } else {
