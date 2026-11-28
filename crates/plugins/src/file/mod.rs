@@ -204,7 +204,7 @@ impl Transferer for FileTransfer {
             _ => return Err(TransferError::NotAuthoritative),
         }
         let z = zs.z.get(&zone).ok_or(TransferError::NotAuthoritative)?;
-        z.transfer(serial).map_err(TransferError::Other)
+        z.transfer(serial)
     }
 }
 
