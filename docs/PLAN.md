@@ -547,6 +547,7 @@ strings) are not repeated.
 | `hosts`, `kubernetes`, `k8s_external` (reverse lookups) | an `ip6.arpa` name with a `+` as its last nibble was read as an address: the nibbles were parsed with `u128::from_str_radix`, which takes a leading sign. Every label must now be one hex digit | done, follows CoreDNS #8712 (after v1.15.0), which rejects malformed `ip6.arpa` names |
 | `rewrite` | `edns0 ... revert` didn't revert when the response had no records: CoreDNS keeps the OPT record in the additional section, so its per-record revert also runs for the OPT record itself (with an upstream that echoes the request's options, the rewritten option reached the client) | done |
 | `rewrite` | `answer value` rewrites DNAME targets too (`getRecordValueForRewrite`) | done |
+| `rewrite` | `edns0 local` `{client_ip}`/`{server_ip}` are sized by the client's address family (`ipToWire(state.Family(), ...)`): IPv4 addresses are 16 bytes (v4-mapped) for an IPv6 client, and an IPv6 server address for an IPv4 client (wildcard listener) has no value, so the rule is ignored. KernDNS used each address's own family | done |
 
 ## Kubernetes plugin port (M2)
 
