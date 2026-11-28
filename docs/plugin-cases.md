@@ -106,7 +106,7 @@ extractable* are listed in the fixture with the reason. Totals from
 | `proxyproto` | 24 | 22 | 0 | 2 | 0 | `setup_test.go` | `metadata_test.go` |
 | `quic` | 27 | 27 | 0 | 0 | 0 | `setup_test.go` | - |
 | `ready` | 10 | 10 | 0 | 0 | 0 | `setup_test.go` | - |
-| `rewrite` | 363 | 249 | 0 | 114 | 0 | `name_test.go`, `rcode_test.go`, `rewrite_test.go`, `setup_test.go`, `ttl_test.go` | `cname_target_test.go`, `edns0_test.go`, `reverter_test.go` |
+| `rewrite` | 363 | 310 | 0 | 53 | 0 | `name_test.go`, `rcode_test.go`, `reverter_test.go`, `rewrite_test.go`, `setup_test.go`, `ttl_test.go` | `cname_target_test.go`, `edns0_test.go` |
 | `root` | 0 | 0 | 0 | 0 | 1 | - | `root_test.go` |
 | `secondary` | 13 | 11 | 0 | 2 | 0 | `setup_test.go` | `catalog_test.go` |
 | `shed` | 4 | 4 | 0 | 0 | 0 | `setup_test.go` | - |
@@ -120,7 +120,7 @@ extractable* are listed in the fixture with the reason. Totals from
 | `tsig` | 38 | 0 | 0 | 38 | 1 | - | `setup_test.go`, `tsig_test.go` |
 | `view` | 11 | 7 | 0 | 4 | 0 | `setup_test.go` | `view_test.go` |
 | `whoami` | 4 | 4 | 0 | 0 | 0 | `whoami_test.go` | - |
-| **total** | **1962** | **1304** | **4** | **654** | **13** | | |
+| **total** | **1962** | **1365** | **4** | **593** | **13** | | |
 
 `etcd` and `kubernetes` are covered elsewhere (the etcd port, and
 `cargo xtask k8s-cases`). `bind`, `cancel` and `reload` have no table
@@ -163,6 +163,8 @@ fakes; see the kubernetes crate), `deprecated`, `import`.
   (`[388:d254::1]:53`), where CoreDNS keeps the text as written
   (`[0388:d254::0001]:53`), which is the `to` label of the proxy
   metrics. Fixed.
+- `rewrite ... answer value` left DNAME targets alone (`valueTests`),
+  which CoreDNS rewrites. Fixed.
 - `template`'s `var a group("a")` lost its quotes: KernDNS's Corefile
   lexer treated a `"` inside a token as a quote, where caddy's only
   quotes at the start of a token (and starts a comment at any `#`).

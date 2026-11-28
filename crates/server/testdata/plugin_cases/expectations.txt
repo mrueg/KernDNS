@@ -167,17 +167,10 @@ skip rewrite TestCNameTargetRewrite/ruleset rules with an upstream answered by a
 skip rewrite TestCNAMETargetRewrite_upstreamFailurePaths/cases Go fake upstreams that fail
 skip rewrite TestEdns0LocalSetRevertRestoresPreexisting/original EDNS0 option bytes for a Go reverter test
 skip rewrite TestRemapStringRewriter/tests tests the Go remapStringRewriter helper
-skip rewrite tests not driven yet: a reverter table for rules the Go test builds in code
-skip rewrite valueTests not driven yet: a reverter table for rules the Go test builds in code
-skip rewrite edns0NoOPTRevertTests not driven yet: a reverter table for rules the Go test builds in code
+skip rewrite edns0NoOPTRevertTests the requests are Go funcs, and the check (no OPT record in rec.Msg, written by noOPTMsgPrinter) is on the response before the server's EDNS echo, which the dispatcher adds
 skip rewrite TestRewriteDefaultRevertPolicy/tests not driven yet: rules built in code with a Go revert policy
-skip rewrite TestRewriteEDNS0Local/tests EDNS0 option rewriting (not driven yet: compares Go EDNS0 option structs)
-skip rewrite TestEdns0MultiRule/tests EDNS0 option rewriting (not driven yet: compares Go EDNS0 option structs)
 skip rewrite TestRewriteEDNS0LocalVariable/expectedMetadata metadata values for the table below
-skip rewrite TestRewriteEDNS0LocalVariable/tests EDNS0 option rewriting (not driven yet: compares Go EDNS0 option structs)
 skip rewrite TestRewriteEDNS0Subnet/tests not driven yet: EDNS0 subnet rewriting with a Go test writer
-skip rewrite TestRewriteEDNS0Revert/tests EDNS0 option rewriting (not driven yet: compares Go EDNS0 option structs)
-skip rewrite TestRewriteEDNS0Unset/tests EDNS0 option rewriting (not driven yet: compares Go EDNS0 option structs)
 skip rewrite TestTtlRewrite/ruleset expected Go rule types (reflect.Type)
 
 # trace
@@ -227,3 +220,14 @@ skip sign TestParse/tests#1 needs the key and zone files in the Go package's tes
 skip tls TestTLS/tests#6 the keylog path is a t.TempDir() of the Go run that made the fixture; keylog is covered by the tls unit tests
 skip template TestVar/tests#5 sets metadata in the Go test context, which no plugin of a server sets (the template unit tests cover metadata in var)
 skip template TestExpr/tests#10 sets metadata in the Go test context, which no plugin of a server sets (the template unit tests cover metadata in expr)
+skip rewrite tests#2 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)
+skip rewrite tests#3 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)
+skip rewrite valueTests#1 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)
+skip rewrite valueTests#3 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)
+skip rewrite valueTests#5 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)
+skip rewrite valueTests#7 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)
+skip rewrite valueTests#9 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)
+skip rewrite valueTests#11 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)
+skip rewrite valueTests#13 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)
+skip rewrite TestRewriteEDNS0LocalVariable/tests#7 the metadata comes from a Go test provider (testProvider), which no plugin of a server sets
+skip rewrite TestRewriteEDNS0LocalVariable/tests#8 the metadata comes from a Go test provider (testProvider), which no plugin of a server sets
