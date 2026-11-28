@@ -123,6 +123,8 @@ pub struct BlockConfig {
     pub listen_hosts: Vec<String>,
     /// `debug`: log more and don't recover from handler panics.
     pub debug: bool,
+    /// `errors { stacktrace }`: log a stack trace with recovered panics.
+    pub stacktrace: bool,
     /// `root`: base directory for relative file paths.
     pub root: Option<PathBuf>,
     /// The CHAOS class is allowed (set by `chaos`).
@@ -166,6 +168,7 @@ impl BlockConfig {
             port,
             listen_hosts: Vec::new(),
             debug: false,
+            stacktrace: false,
             root: None,
             class_chaos: false,
             tls: None,

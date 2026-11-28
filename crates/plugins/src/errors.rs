@@ -42,8 +42,7 @@ impl PluginFactory for Setup {
             }
             while c.next_block() {
                 match c.val() {
-                    // KernDNS has no panic recovery to print a stack trace for.
-                    "stacktrace" => {}
+                    "stacktrace" => c.config.stacktrace = true,
                     "consolidate" => patterns.push(parse_consolidate(c)?),
                     v => return Err(c.syntax_err(&format!("Unknown field {v}"))),
                 }
@@ -279,6 +278,9 @@ mod tests {
         assert!(setup_ok(&Setup, "errors"));
         assert!(setup_ok(&Setup, "errors stdout"));
         assert!(setup_ok(&Setup, "errors {\n stacktrace\n}"));
+        // `TestErrorsParse`'s stacktrace field
+        assert!(run_setup(&Setup, "errors {\n stacktrace\n}").1.stacktrace);
+        assert!(!run_setup(&Setup, "errors").1.stacktrace);
         assert!(setup_err(&Setup, "errors a b").contains("Wrong argument count"));
         assert!(setup_err(&Setup, "errors visible").contains("invalid log file: visible"));
         assert!(setup_err(&Setup, "errors { log visible }").contains("Unknown field log"));

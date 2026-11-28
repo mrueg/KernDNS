@@ -19,6 +19,50 @@ use kerndns_core::{
 
 use crate::config::ZoneHandler;
 
+thread_local! {
+    /// The stack of the last panic on this thread, saved by the panic hook
+    /// for the `catch_unwind` that recovers it (Go's `debug.Stack()` in
+    /// the deferred `recover`; Rust has unwound the stack by then).
+    static PANIC_TRACE: std::cell::RefCell<Option<std::backtrace::Backtrace>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Chain a panic hook that saves the panicking thread's stack in
+/// [`PANIC_TRACE`]; the previous hook still runs, so the output without
+/// `stacktrace` stays as it was.
+fn install_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let trace = std::backtrace::Backtrace::force_capture();
+            let _ = PANIC_TRACE.try_with(|t| *t.borrow_mut() = Some(trace));
+            prev(info);
+        }));
+    });
+}
+
+fn take_backtrace() -> Option<std::backtrace::Backtrace> {
+    PANIC_TRACE.try_with(|t| t.borrow_mut().take()).ok().flatten()
+}
+
+/// The `[ERROR]` line for a recovered panic, as `Server.ServeDNS` logs it:
+/// with `stacktrace` the stack follows on the next lines.
+fn recovered_message(
+    label: &str,
+    panic: &(dyn std::any::Any + Send),
+    trace: Option<&std::backtrace::Backtrace>,
+) -> String {
+    let msg = panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".into());
+    match trace {
+        Some(t) => format!("Recovered from panic in server: {label:?} {msg}\n{t}"),
+        None => format!("Recovered from panic in server: {label:?} {msg}"),
+    }
+}
+
 /// What to send for one request.
 pub struct Answer {
     pub msgs: Vec<Message>,
@@ -123,6 +167,9 @@ pub struct Dispatcher(Arc<Inner>);
 struct Routes {
     zones: HashMap<String, Vec<Arc<ZoneHandler>>>,
     class_chaos: bool,
+    /// `errors { stacktrace }`: CoreDNS sets `Server.stacktrace` from each
+    /// of the listener's blocks in turn, so the last one decides.
+    stacktrace: bool,
 }
 
 fn routes(zones: &[(String, Arc<ZoneHandler>)], class_chaos: bool) -> Routes {
@@ -133,6 +180,7 @@ fn routes(zones: &[(String, Arc<ZoneHandler>)], class_chaos: bool) -> Routes {
     Routes {
         zones: map,
         class_chaos,
+        stacktrace: zones.last().is_some_and(|(_, h)| h.stacktrace),
     }
 }
 
@@ -182,6 +230,7 @@ impl Dispatcher {
         udp_local: SocketAddr,
         tcp_local: SocketAddr,
     ) -> Self {
+        install_panic_hook();
         Dispatcher(Arc::new_cyclic(|weak| Inner {
             label: Arc::from(label),
             routes: ArcSwap::from_pointee(routes(zones, class_chaos)),
@@ -383,12 +432,13 @@ impl Inner {
             match AssertUnwindSafe(fut).catch_unwind().await {
                 Ok(r) => Some(r),
                 Err(panic) => {
-                    let msg = panic
-                        .downcast_ref::<&str>()
-                        .map(|s| s.to_string())
-                        .or_else(|| panic.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "panic".into());
-                    kerndns_core::error!("Recovered from panic in server: {:?} {}", self.label, msg);
+                    // taken on every panic, so a trace never outlives its panic
+                    let trace = take_backtrace();
+                    let stacktrace = self.routes.load().stacktrace;
+                    kerndns_core::error!(
+                        "{}",
+                        recovered_message(&self.label, panic.as_ref(), trace.filter(|_| stacktrace).as_ref())
+                    );
                     kerndns_core::metrics::PANICS.inc();
                     None
                 }
@@ -526,5 +576,47 @@ mod tests {
         assert!(m.metadata.truncation);
         assert!(wire_len(&m) <= 512);
         assert!(!m.answers.is_empty());
+    }
+
+    #[inline(never)]
+    fn stacktrace_test_panics() {
+        panic!("boom");
+    }
+
+    #[test]
+    fn recovered_panic_message() {
+        install_panic_hook();
+        let panic = std::panic::catch_unwind(stacktrace_test_panics).unwrap_err();
+        let trace = take_backtrace().expect("the hook saved the stack");
+        assert!(take_backtrace().is_none(), "taken once");
+        assert_eq!(
+            recovered_message("dns://:53", panic.as_ref(), None),
+            "Recovered from panic in server: \"dns://:53\" boom"
+        );
+        let with = recovered_message("dns://:53", panic.as_ref(), Some(&trace));
+        let (first, rest) = with.split_once('\n').unwrap();
+        assert_eq!(first, "Recovered from panic in server: \"dns://:53\" boom");
+        assert!(rest.contains("stacktrace_test_panics"), "{rest}");
+    }
+
+    fn zone(stacktrace: bool) -> (String, Arc<ZoneHandler>) {
+        let h = ZoneHandler {
+            zone: Arc::from("."),
+            chain: None,
+            debug: false,
+            stacktrace,
+            allow_update: false,
+            filters: Vec::new(),
+            view_name: None,
+            metadata: None,
+        };
+        (".".into(), Arc::new(h))
+    }
+
+    #[test]
+    fn stacktrace_from_last_block() {
+        assert!(routes(&[zone(false), zone(true)], false).stacktrace);
+        assert!(!routes(&[zone(true), zone(false)], false).stacktrace);
+        assert!(!routes(&[], false).stacktrace);
     }
 }
