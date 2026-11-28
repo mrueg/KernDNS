@@ -203,6 +203,18 @@ impl Bridge {
                 ));
             }
             (api.init)(on_write, on_next, on_done);
+            // -log-format=json: Go plugins log JSON records too. Bridges
+            // built before kb_log_format keep logging text.
+            if kerndns_core::log::is_json()
+                && let Ok(set) = lib.get::<unsafe extern "C" fn(*const c_char) -> *mut c_char>(b"kb_log_format")
+            {
+                let e = set(c"json".as_ptr());
+                if !e.is_null() {
+                    let msg = CStr::from_ptr(e).to_string_lossy().into_owned();
+                    (api.free)(e);
+                    return Err(format!("Go bridge {}: {msg}", path.display()));
+                }
+            }
             let list = |p: *mut c_char| {
                 let s = CStr::from_ptr(p).to_string_lossy().into_owned();
                 (api.free)(p);
