@@ -13,7 +13,8 @@ pub mod udp;
 pub mod unpack;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::os::fd::{AsFd, OwnedFd};
+use std::sync::{Arc, Mutex};
 
 use kerndns_core::{Registry, Transport};
 use tokio::net::{TcpListener, UdpSocket};
@@ -44,6 +45,64 @@ impl ListenerInfo {
 
 type ShutdownHook = Box<dyn FnOnce() + Send>;
 
+/// A listening socket's kind, as caddy's upgrade names its file
+/// descriptors (`"udp"+addr`, `"tcp"+addr`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketKind {
+    Udp,
+    Tcp,
+}
+
+impl SocketKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SocketKind::Udp => "udp",
+            SocketKind::Tcp => "tcp",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "udp" => Some(SocketKind::Udp),
+            "tcp" => Some(SocketKind::Tcp),
+            _ => None,
+        }
+    }
+}
+
+/// A listening socket handed to this process by the one it upgrades.
+pub struct InheritedSocket {
+    /// The listener's label, e.g. `dns://:53`.
+    pub label: String,
+    pub kind: SocketKind,
+    pub fd: OwnedFd,
+}
+
+/// Sockets inherited from the parent of an upgrade, taken by the
+/// listeners with their labels instead of binding.
+static INHERITED: Mutex<Vec<InheritedSocket>> = Mutex::new(Vec::new());
+
+/// Listen on `sockets` instead of binding new ones (caddy's
+/// `startServers` with `IsUpgrade()`): each listener of the next start
+/// takes those with its label.
+pub fn inherit(sockets: Vec<InheritedSocket>) {
+    *INHERITED.lock().unwrap() = sockets;
+}
+
+/// Close the inherited sockets no listener took.
+pub fn drop_inherited() {
+    INHERITED.lock().unwrap().clear();
+}
+
+fn take_inherited(label: &str, kind: SocketKind) -> Vec<OwnedFd> {
+    let mut all = INHERITED.lock().unwrap();
+    let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all)
+        .into_iter()
+        .partition(|s| s.label == label && s.kind == kind);
+    *all = rest;
+    mine.into_iter().map(|s| s.fd).collect()
+}
+
 struct Running {
     info: ListenerInfo,
     handle: DispatcherHandle,
@@ -53,6 +112,8 @@ struct Running {
     /// writes are decorated (`shed`) and its PROXY protocol settings.
     shed: bool,
     proxy: Option<Arc<kerndns_core::proxyproto::ProxyProtoConfig>>,
+    /// Copies of the listening sockets, for an upgrade to hand over.
+    fds: Vec<(SocketKind, OwnedFd)>,
 }
 
 impl Running {
@@ -322,6 +383,24 @@ impl Instance {
         &self.listeners
     }
 
+    /// Every listening socket with its listener's label, for a binary
+    /// upgrade to pass to the new process (caddy's `Upgrade`).
+    pub fn sockets(&self) -> Vec<(&str, SocketKind, std::os::fd::BorrowedFd<'_>)> {
+        self.running
+            .iter()
+            .flat_map(|r| r.fds.iter().map(|(k, fd)| (r.info.label.as_str(), *k, fd.as_fd())))
+            .collect()
+    }
+
+    /// Stop all listeners without the shutdown hooks, like caddy's
+    /// `Stop` after an upgrade: the new process serves from here on.
+    pub async fn stop_servers(&mut self) {
+        for r in &mut self.running {
+            r.shutdown().await;
+        }
+        self.running.clear();
+    }
+
     /// Run the shutdown hooks, then stop all listeners. Hooks run first so
     /// that e.g. `health`'s lameduck period keeps serving queries, as in
     /// CoreDNS. They may block, so they run on the blocking pool.
@@ -381,12 +460,20 @@ async fn start_listener(l: &config::ListenerPlan) -> Result<Running, StartError>
         Transport::Tls | Transport::Https | Transport::Grpc => (0, n.max(1)),
         Transport::Quic | Transport::Https3 => (1, 0),
     };
-    let (udp, tcp) = bind(&l.host, &l.port, udp_count, tcp_count).await?;
+    let label = l.label();
+    let (udp, tcp) = adopt_or_bind(&label, &l.host, &l.port, udp_count, tcp_count).await?;
+    let dup = |fd: std::os::fd::BorrowedFd<'_>| fd.try_clone_to_owned().map_err(|e| StartError::Other(e.to_string()));
+    let mut fds = Vec::with_capacity(udp.len() + tcp.len());
+    for u in &udp {
+        fds.push((SocketKind::Udp, dup(u.as_fd())?));
+    }
+    for t in &tcp {
+        fds.push((SocketKind::Tcp, dup(t.as_fd())?));
+    }
     let local_err = |e: std::io::Error| StartError::Other(e.to_string());
     let tcp_local = tcp.first().map(|t| t.local_addr()).transpose().map_err(local_err)?;
     let udp_local = udp.first().map(|u| u.local_addr()).transpose().map_err(local_err)?;
     let any_local = tcp_local.or(udp_local).expect("bound at least one socket");
-    let label = l.label();
     let dispatcher = Dispatcher::new(
         label.clone(),
         &l.zones,
@@ -486,7 +573,58 @@ async fn start_listener(l: &config::ListenerPlan) -> Result<Running, StartError>
         tasks,
         shed: l.udp_decorator.is_some(),
         proxy: l.proxy_proto.clone(),
+        fds,
     })
+}
+
+/// The listener's sockets: those inherited for `label` (an upgrade), up
+/// to the counts wanted, the rest bound next to them with
+/// `SO_REUSEPORT`; without inherited ones all are bound.
+async fn adopt_or_bind(
+    label: &str,
+    host: &str,
+    port: &str,
+    udp_count: usize,
+    tcp_count: usize,
+) -> Result<(Vec<UdpSocket>, Vec<TcpListener>), StartError> {
+    let other = |e: std::io::Error| StartError::Other(format!("{label}: inherited socket: {e}"));
+    let mut udp = Vec::new();
+    for fd in take_inherited(label, SocketKind::Udp).into_iter().take(udp_count) {
+        let s = std::net::UdpSocket::from(fd);
+        s.set_nonblocking(true).map_err(other)?;
+        udp.push(UdpSocket::from_std(s).map_err(other)?);
+    }
+    let mut tcp = Vec::new();
+    for fd in take_inherited(label, SocketKind::Tcp).into_iter().take(tcp_count) {
+        let s = std::net::TcpListener::from(fd);
+        s.set_nonblocking(true).map_err(other)?;
+        tcp.push(TcpListener::from_std(s).map_err(other)?);
+    }
+    if udp.is_empty() && tcp.is_empty() {
+        return bind(host, port, udp_count, tcp_count).await;
+    }
+    // where the inherited sockets listen, for any more we need
+    let local = match (udp.first(), tcp.first()) {
+        (Some(u), _) => u.local_addr(),
+        (None, Some(t)) => t.local_addr(),
+        (None, None) => unreachable!(),
+    }
+    .map_err(other)?;
+    let bind_err = |source| StartError::Bind {
+        addr: local.to_string(),
+        source,
+    };
+    if udp.len() < udp_count {
+        udp.extend(udp::bind_reuseport(local, udp_count - udp.len()).map_err(bind_err)?);
+    }
+    if tcp.len() < tcp_count {
+        tcp.extend(
+            tcp::bind_reuseport(local, tcp_count - tcp.len())
+                .await
+                .map_err(bind_err)?,
+        );
+    }
+    Ok((udp, tcp))
 }
 
 fn merge(mut a: tokio::task::JoinSet<()>, b: tokio::task::JoinSet<()>) -> tokio::task::JoinSet<()> {

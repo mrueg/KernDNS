@@ -1,0 +1,258 @@
+//! SIGUSR2: caddy's in-place binary upgrade. A new process with the same
+//! arguments takes over the listening sockets and the pidfile, then the
+//! old one exits; queries are answered throughout. The new process gets
+//! the running Corefile from the old one, not from disk. If it fails to
+//! start, the old process keeps serving. Runs the binary (a copy, which
+//! the test replaces with a broken one).
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+fn free_port() -> u16 {
+    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// A whoami query for `example.org.` with id `id`.
+fn query(id: u16) -> Vec<u8> {
+    let mut q = vec![(id >> 8) as u8, id as u8, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    q.extend_from_slice(b"\x07example\x03org\x00\x00\x01\x00\x01");
+    q
+}
+
+/// Whether the server answers a UDP query with NOERROR.
+fn udp_ok(port: u16, id: u16) -> bool {
+    let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    if s.send_to(&query(id), SocketAddr::from(([127, 0, 0, 1], port))).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 512];
+    matches!(s.recv(&mut buf), Ok(n) if n > 4 && buf[..2] == id.to_be_bytes() && buf[3] & 0x0f == 0)
+}
+
+/// Whether the server answers a TCP query with NOERROR.
+fn tcp_ok(port: u16, id: u16) -> bool {
+    let Ok(mut s) = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(2))
+    else {
+        return false;
+    };
+    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let q = query(id);
+    let mut msg = (q.len() as u16).to_be_bytes().to_vec();
+    msg.extend_from_slice(&q);
+    if s.write_all(&msg).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 514];
+    let mut n = 0;
+    while n < 6 {
+        match s.read(&mut buf[n..]) {
+            Ok(0) | Err(_) => return false,
+            Ok(k) => n += k,
+        }
+    }
+    buf[2..4] == id.to_be_bytes() && buf[5] & 0x0f == 0
+}
+
+fn health_ok(port: u16) -> bool {
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else {
+        return false;
+    };
+    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let _ = s.write_all(b"GET /health HTTP/1.0\r\n\r\n");
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    out.starts_with("HTTP/1.") && out.contains(" 200 ")
+}
+
+/// The inodes of the sockets process `pid` has open.
+fn sockets(pid: u32) -> std::collections::HashSet<String> {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .map(|d| {
+            d.filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
+                .map(|l| l.display().to_string())
+                .filter(|l| l.starts_with("socket:"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn signal(pid: u32, sig: &str) {
+    assert!(
+        Command::new("kill")
+            .args([sig, &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+/// Kills whatever process the pidfile names when the test ends: the
+/// upgraded process isn't our child.
+struct Cleanup(PathBuf, Vec<u32>);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let from_file = std::fs::read_to_string(&self.0)
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+        for pid in self.1.iter().copied().chain(from_file) {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+fn read_pid(pidfile: &Path) -> Option<u32> {
+    std::fs::read_to_string(pidfile).ok()?.trim().parse().ok()
+}
+
+fn wait_for(what: &str, log: &Path, secs: u64, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(
+            start.elapsed() < Duration::from_secs(secs),
+            "timed out waiting for {what}:\n{}",
+            std::fs::read_to_string(log).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn sigusr2_upgrade() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("upgrade-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("kerndns");
+    std::fs::copy(env!("CARGO_BIN_EXE_kerndns"), &bin).unwrap();
+    let (dns, dot, health) = (free_port(), free_port(), free_port());
+    let tls = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/shared/tls");
+    let corefile = dir.join("Corefile");
+    std::fs::write(
+        &corefile,
+        format!(
+            ".:{dns} {{\n bind 127.0.0.1\n health 127.0.0.1:{health}\n whoami\n}}\n\
+             tls://.:{dot} {{\n bind 127.0.0.1\n tls {tls}/cert.pem {tls}/key.pem\n whoami\n}}\n"
+        ),
+    )
+    .unwrap();
+    let log = dir.join("out.log");
+    let pidfile = dir.join("pid");
+    let out = std::fs::File::create(&log).unwrap();
+    let mut old = Command::new(&bin)
+        .arg("-conf")
+        .arg(&corefile)
+        .arg("-pidfile")
+        .arg(&pidfile)
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut cleanup = Cleanup(pidfile.clone(), vec![old.id()]);
+    wait_for("startup", &log, 10, || {
+        read_pid(&pidfile) == Some(old.id()) && udp_ok(dns, 1)
+    });
+    assert!(tcp_ok(dns, 2) && health_ok(health));
+
+    // queries all along, over UDP and TCP
+    let stop = Arc::new(AtomicBool::new(false));
+    let (sent, failed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let looper = {
+        let (stop, sent, failed) = (stop.clone(), sent.clone(), failed.clone());
+        std::thread::spawn(move || {
+            let mut id = 100u16;
+            while !stop.load(Ordering::SeqCst) {
+                id = id.wrapping_add(1);
+                let ok = if id.is_multiple_of(4) {
+                    tcp_ok(dns, id)
+                } else {
+                    udp_ok(dns, id)
+                };
+                sent.fetch_add(1, Ordering::SeqCst);
+                if !ok {
+                    failed.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+
+    let old_sockets = sockets(old.id());
+    // the new process runs the Corefile the old one serves, not this one
+    std::fs::write(&corefile, "this is { not a Corefile\n").unwrap();
+    signal(old.id(), "-USR2");
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = old.try_wait().unwrap() {
+            break st;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "old process still running:\n{}",
+            std::fs::read_to_string(&log).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(status.code(), Some(0), "{text}");
+    let new = read_pid(&pidfile).expect("pidfile");
+    assert_ne!(new, old.id(), "{text}");
+    cleanup.1.push(new);
+    assert!(alive(new), "{text}");
+    assert!(text.contains("[INFO] SIGUSR2: Upgrading\n[INFO] Upgrading\n"), "{text}");
+    assert!(text.contains("[INFO] Upgrade finished\n"), "{text}");
+    // it listens on the old process's sockets: UDP, TCP and DoT at least
+    let kept = sockets(new).intersection(&old_sockets).count();
+    assert!(kept >= 3, "{kept} sockets inherited");
+
+    // the new process alone, a while longer
+    std::thread::sleep(Duration::from_millis(300));
+    stop.store(true, Ordering::SeqCst);
+    looper.join().unwrap();
+    let (sent, failed) = (sent.load(Ordering::SeqCst), failed.load(Ordering::SeqCst));
+    assert!(sent > 20, "only {sent} queries");
+    assert_eq!(failed, 0, "{failed} of {sent} queries unanswered:\n{text}");
+    assert!(udp_ok(dns, 3) && tcp_ok(dns, 4));
+    assert!(health_ok(health), "health after the upgrade");
+    assert!(TcpStream::connect(("127.0.0.1", dot)).is_ok(), "DoT after the upgrade");
+
+    // a binary that fails to start: the running process stays
+    std::fs::remove_file(&bin).unwrap();
+    std::fs::write(&bin, "#!/bin/sh\ncat >/dev/null\nexit 3\n").unwrap();
+    let mut perm = std::fs::metadata(&bin).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+    std::fs::set_permissions(&bin, perm).unwrap();
+    signal(new, "-USR2");
+    let failed_line = "[ERROR] SIGUSR2: upgrading: child failed to initialize: exit status 3\n";
+    wait_for("the failed upgrade", &log, 10, || {
+        std::fs::read_to_string(&log).unwrap_or_default().contains(failed_line)
+    });
+    assert!(alive(new));
+    assert_eq!(read_pid(&pidfile), Some(new));
+    assert!(udp_ok(dns, 5) && tcp_ok(dns, 6));
+
+    // the new process shuts down as any other
+    signal(new, "-TERM");
+    wait_for("the new process to remove its pidfile", &log, 10, || !pidfile.exists());
+    drop(cleanup);
+    let _ = std::fs::remove_dir_all(&dir);
+}

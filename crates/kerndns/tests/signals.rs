@@ -2,8 +2,9 @@
 //! `sigtrap_posix.go`): SIGHUP is ignored, SIGQUIT quits at once with
 //! status 0, SIGTERM and SIGINT shut down (lameduck included) with status
 //! 0, a second SIGINT force quits with status 2; the pidfile is removed.
-//! SIGUSR2 (caddy's binary upgrade) isn't supported, but doesn't kill
-//! KernDNS. Runs the binary, as that is what CoreDNS users see.
+//! SIGUSR2 upgrades the binary: a new process takes over and writes the
+//! pidfile, the old one exits with status 0 (`upgrade.rs` has more). Runs
+//! the binary, as that is what CoreDNS users see.
 
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
@@ -77,6 +78,17 @@ impl Server {
             std::thread::sleep(Duration::from_millis(50));
         }
         None
+    }
+}
+
+/// Kills a process that isn't our child.
+struct KillOnDrop(Option<u32>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+        }
     }
 }
 
@@ -166,15 +178,20 @@ fn run(bin: &str, coredns: bool) {
     assert!(log.contains("[INFO] SIGINT: Force quit\n"), "{log}");
     assert!(!s.pidfile.exists());
 
-    // SIGUSR2: CoreDNS upgrades (a new process takes over), KernDNS
-    // doesn't, but keeps running
-    if !coredns {
-        let mut s = Server::start(bin, &case("usr2"));
-        s.signal("-USR2");
-        assert_eq!(s.exit(1), None, "SIGUSR2 killed it:\n{}", s.log());
-        let log = s.log();
-        assert!(log.contains("[INFO] SIGUSR2: Upgrading\n"), "{log}");
-        assert!(log.contains("[ERROR] SIGUSR2: upgrading: "), "{log}");
-    }
+    // SIGUSR2: a new process takes over, without lameduck in the old one
+    let mut s = Server::start(bin, &case("usr2"));
+    let old = s.child.id();
+    s.signal("-USR2");
+    let st = s.exit(10);
+    let pid = std::fs::read_to_string(&s.pidfile).unwrap_or_default();
+    let new: Option<u32> = pid.trim().parse().ok();
+    // the new process isn't our child: stop it whatever happens next
+    let _kill = KillOnDrop(new);
+    assert_eq!(st.and_then(|st| st.code()), Some(0), "{}", s.log());
+    assert!(new.is_some_and(|p| p != old), "pidfile {pid:?}:\n{}", s.log());
+    let log = s.log();
+    assert!(log.contains("[INFO] SIGUSR2: Upgrading\n"), "{log}");
+    assert!(log.contains("[INFO] Upgrade finished\n"), "{log}");
+    assert!(!log.contains("lameduck"), "{log}");
     let _ = std::fs::remove_dir_all(&root);
 }
