@@ -47,12 +47,13 @@ impl HookConfig {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
         let what = if nonblock { "Nonblocking" } else { "Blocking" };
-        println!(
+        // caddy's onevent logs through Go's standard logger
+        kerndns_core::log::print(format_args!(
             "[INFO] {what} Command \"{} {}\" with ID {}",
             self.command,
             args.join(" "),
             self.id
-        );
+        ));
         let spawn_err = |e: std::io::Error| exec_error(&self.command, e);
         if nonblock {
             let mut child = cmd.spawn().map_err(spawn_err)?;

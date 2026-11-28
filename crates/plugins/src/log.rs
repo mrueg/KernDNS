@@ -200,10 +200,54 @@ impl Handler for Logger {
         };
         if wanted {
             let line = replace(&rule.format, ctx, req, &rec, rc);
-            kerndns_core::info!("{line}");
+            if kerndns_core::log::is_json() {
+                log_json(&line, ctx, req, &rec, rc);
+            } else {
+                kerndns_core::info!("{line}");
+            }
         }
         res
     }
+}
+
+/// The query record in JSON mode, like CoreDNS's `logJSON`: `msg` is the
+/// expanded FORMAT, the DNS fields come from the request and response. A
+/// response the server still writes for a deferred error (SERVFAIL etc.)
+/// counts as recorded, as in text mode; no response at all is `rcode: null`.
+fn log_json(msg: &str, ctx: &Context, req: &Request, rec: &Recorder<'_>, rc: ResponseCode) {
+    use kerndns_core::log::Value::{Bool, Float, Int, Null, Str};
+    let (rcode, rsize) = match (&rec.msg, rec.rcode) {
+        (Some(_), Some(code)) => (Some(rcode_string(code)), rec.len),
+        (None, _) if !client_write(rc) => {
+            let len = kerndns_core::wire::to_wire(&req.error_reply(rc)).map_or(0, |v| v.len());
+            (Some(rcode_string(rc)), len)
+        }
+        _ => (None, rec.len),
+    };
+    let ip = req.ip().to_string();
+    let name = req.name();
+    let (qtype, qclass) = (req.qtype().to_string(), req.qclass().to_string());
+    let request_size = req.msg.to_vec().map(|v| v.len()).unwrap_or(0);
+    kerndns_core::log::info_attrs(
+        msg,
+        &[
+            ("plugin", Str("log")),
+            ("client_ip", Str(&ip)),
+            ("client_port", Int(req.port().into())),
+            ("qname", Str(&name)),
+            ("qtype", Str(&qtype)),
+            ("qclass", Str(&qclass)),
+            ("protocol", Str(req.proto())),
+            ("id", Int(req.id().into())),
+            ("opcode", Int(u8::from(req.msg.metadata.op_code).into())),
+            ("request_size", Int(request_size as i64)),
+            ("dnssec_ok", Bool(req.do_bit())),
+            ("bufsize", Int(req.size().into())),
+            ("rcode", rcode.as_deref().map_or(Null, Str)),
+            ("response_size", Int(rsize as i64)),
+            ("duration_seconds", Float(ctx.start.elapsed().as_secs_f64())),
+        ],
+    );
 }
 
 /// Expand the placeholders of `format`, like `replacer.Replace`.

@@ -16,5 +16,6 @@ rustls.workspace = true
 rand.workspace = true
 ipnet.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+# Linux: IP_PKTINFO for UDP replies; unix: localtime_r for JSON log timestamps
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true

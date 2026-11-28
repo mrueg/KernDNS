@@ -312,7 +312,8 @@ impl Instance {
             let (name, hook) = (name.clone(), hook.clone());
             let res = tokio::task::spawn_blocking(move || hook(event)).await;
             if let Ok(Err(e)) = res {
-                println!("error on '{name}' hook: {e}");
+                // caddy's EmitEvent logs through Go's standard logger
+                kerndns_core::log::print(format_args!("error on '{name}' hook: {e}"));
             }
         }
     }

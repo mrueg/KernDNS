@@ -58,8 +58,8 @@ skip  TestImportOrdering                              presubmit check of CoreDNS
 skip  TestImportTesting                               presubmit check of CoreDNS's Go source tree (imports of the testing package), no server
 pass  TestIssue7630
 pass  TestIxfrResponse
-skip  TestJSONLoggingProcess                          runs CoreDNS's own main (coremain.Run with -log-format=json) in a child test process
-skip  TestJSONLoggingProcessHelper                    the child process of TestJSONLoggingProcess: runs coremain.Run, CoreDNS's main
+skip  TestJSONLoggingProcess                          runs CoreDNS's own main (coremain.Run) in a child test process; KernDNS has -log-format=json, covered by crates/kerndns/tests/log_format.rs
+skip  TestJSONLoggingProcessHelper                    the child process of TestJSONLoggingProcess: runs coremain.Run, CoreDNS's main (see crates/kerndns/tests/log_format.rs)
 pass  TestKubernetesAutopathCacheRefresh
 pass  TestLargeAXFR
 pass  TestLookupAutoPathErratic
