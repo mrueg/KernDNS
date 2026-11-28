@@ -79,6 +79,10 @@ pub struct Context {
     /// How many times this request has been re-resolved internally (CNAME
     /// chasing through `upstream`); see [`crate::upstream::MAX_LOOP`].
     pub loop_count: u8,
+    /// How many internal lookups (`upstream`) this request is nested in.
+    /// Kept apart from `loop_count`, which `file` and `rewrite` count on
+    /// their own; see [`crate::upstream::MAX_DEPTH`].
+    pub lookup_depth: u8,
     /// Set on the internal lookups a translation plugin (`siit`) makes
     /// while synthesizing an answer, and inherited by every lookup made
     /// under them, so translation plugins don't re-enter each other.
@@ -126,6 +130,7 @@ impl Context {
             start: Instant::now(),
             upstream: None,
             loop_count: 0,
+            lookup_depth: 0,
             synthesis: false,
             span: None,
             signer: None,
@@ -134,6 +139,15 @@ impl Context {
             bufsize: None,
             edns: None,
         }
+    }
+
+    /// Take over what an internal lookup inherits from the request that
+    /// made it (`parent`), one level deeper.
+    pub fn nest_in(&mut self, parent: &Context) {
+        self.loop_count = parent.loop_count;
+        self.lookup_depth = parent.lookup_depth.saturating_add(1);
+        self.synthesis = parent.synthesis;
+        self.span = parent.span.clone();
     }
 }
 

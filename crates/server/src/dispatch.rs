@@ -342,9 +342,7 @@ impl Inner {
         let mut ctx = Context::new(h.zone.clone(), self.label.clone());
         ctx.upstream = Some(self.upstream.clone());
         if let Some(p) = parent {
-            ctx.loop_count = p.loop_count;
-            ctx.synthesis = p.synthesis;
-            ctx.span = p.span.clone();
+            ctx.nest_in(p);
         }
         if let Some(m) = &h.metadata {
             m.collect(&mut ctx, req);
