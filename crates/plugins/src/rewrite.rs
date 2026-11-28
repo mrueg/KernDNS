@@ -889,15 +889,20 @@ fn opt_code(o: &EdnsOption) -> u16 {
 impl EdnsRule {
     /// `ruleData` for variable rules.
     fn variable(&self, ctx: &Context, req: &Request, var: &str) -> Option<Vec<u8>> {
-        let ip = |ip: IpAddr| match ip {
-            IpAddr::V4(a) => a.octets().to_vec(),
-            IpAddr::V6(a) => a.octets().to_vec(),
+        // `ipToWire(state.Family(), ...)`: sized by the client's family; an
+        // IPv6 address for an IPv4 client has no 4-byte form and the rule
+        // is ignored
+        let ip = |ip: IpAddr| match (req.family(), ip.to_canonical()) {
+            (1, IpAddr::V4(a)) => Some(a.octets().to_vec()),
+            (1, IpAddr::V6(_)) => None,
+            (_, IpAddr::V4(a)) => Some(a.to_ipv6_mapped().octets().to_vec()),
+            (_, IpAddr::V6(a)) => Some(a.octets().to_vec()),
         };
         Some(match var {
             "{qname}" => name_str(req.qname()).into_bytes(),
             "{qtype}" => u16::from(req.qtype()).to_be_bytes().to_vec(),
-            "{client_ip}" => ip(req.ip()),
-            "{server_ip}" => ip(req.local.ip().to_canonical()),
+            "{client_ip}" => ip(req.ip())?,
+            "{server_ip}" => ip(req.local.ip())?,
             "{client_port}" => req.port().to_be_bytes().to_vec(),
             "{server_port}" => req.local.port().to_be_bytes().to_vec(),
             "{protocol}" => req.proto().as_bytes().to_vec(),
@@ -1602,6 +1607,48 @@ mod tests {
         assert_eq!(
             e.option(EdnsCode::from(0xffee)),
             Some(&EdnsOption::Unknown(0xffee, b"old".to_vec()))
+        );
+    }
+
+    /// `{server_ip}` and `{client_ip}` are sized by the client's address
+    /// family (`ipToWire(state.Family(), ...)`).
+    #[tokio::test]
+    async fn edns0_ip_variables_use_the_client_family() {
+        const SERVER: &str = "edns0 local set 0xffee {server_ip}";
+        const CLIENT: &str = "edns0 local set 0xffee {client_ip}";
+        let opt = |rule: &'static str, local: &'static str, remote: &'static str| async move {
+            let got = Arc::new(std::sync::Mutex::new(None));
+            let g2 = got.clone();
+            let h = rewrite_of(
+                &[rule],
+                reply(move |r| {
+                    *g2.lock().unwrap() = r.edns().and_then(|e| e.option(EdnsCode::from(0xffee))).cloned();
+                    r.reply()
+                }),
+            );
+            let mut q = query("x.example.", RecordType::A, remote);
+            q.local = local.parse().unwrap();
+            let _ = serve(&h, &q).await;
+            match got.lock().unwrap().clone() {
+                Some(EdnsOption::Unknown(_, d)) => Some(d),
+                _ => None,
+            }
+        };
+        // an IPv4 client on a wildcard listener with an IPv6 server address:
+        // no 4-byte form, the rule is ignored
+        assert_eq!(opt(SERVER, "[2001:db8::1]:53", "10.0.0.1:5353").await, None);
+        // a v4-mapped server address has one
+        assert_eq!(
+            opt(SERVER, "[::ffff:10.0.0.2]:53", "10.0.0.1:5353").await,
+            Some(vec![10, 0, 0, 2])
+        );
+        // an IPv6 client: an IPv4 address in its 16-byte form
+        let mut mapped = vec![0; 10];
+        mapped.extend([0xff, 0xff, 10, 0, 0, 2]);
+        assert_eq!(opt(SERVER, "10.0.0.2:53", "[2001:db8::2]:5353").await, Some(mapped));
+        assert_eq!(
+            opt(CLIENT, "10.0.0.2:53", "10.0.0.1:5353").await,
+            Some(vec![10, 0, 0, 1])
         );
     }
 
