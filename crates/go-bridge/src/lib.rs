@@ -16,6 +16,16 @@
 //!   what it writes, and hands it back with `kb_next_done`; the Go plugin
 //!   then writes those messages through its own writer (so e.g. a Go cache
 //!   sees them).
+//! - A Go plugin's `upstream.Lookup` finds a `dnsserver.Server` in its
+//!   context whose only plugin hands the lookup back to Rust (the
+//!   `lookup` callback): it resolves through the server that received the
+//!   request, like a Rust plugin's [`kerndns_core::upstream::lookup`], one
+//!   level deeper, so the nesting limit holds across both languages. The
+//!   answer goes back with `kb_next_done`.
+//! - Metadata Go plugins set comes back through the `meta` callback before
+//!   each write, call to next and result; Rust metadata goes to Go with
+//!   the request and after each call to next (`kb_next_done_meta`).
+//!   `metadata.Provider`s in Go are collected with the Rust ones.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_longlong};
@@ -23,6 +33,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
+use kerndns_core::plugin::{Metadata, MetadataProvider};
 use kerndns_core::proto::op::{Message, ResponseCode};
 use kerndns_core::wire::to_wire;
 use kerndns_core::{
@@ -35,6 +46,18 @@ use tokio::sync::mpsc;
 type WriteFn = extern "C" fn(u64, *const u8, usize);
 type NextFn = extern "C" fn(u64, u64, *const u8, usize);
 type DoneFn = extern "C" fn(u64, c_int, *const c_char);
+type LookupFn = extern "C" fn(u64, u64, *const u8, usize);
+type MetaFn = extern "C" fn(u64, *const c_char);
+type NextDoneMetaFn = unsafe extern "C" fn(u64, c_int, *const u8, usize, *const c_char, *const c_char);
+type MetadataFn = unsafe extern "C" fn(
+    c_longlong,
+    *const u8,
+    usize,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+) -> *mut c_char;
 
 /// The library's exported functions.
 struct Api {
@@ -79,6 +102,12 @@ struct Api {
     ),
     next_done: unsafe extern "C" fn(u64, c_int, *const u8, usize, *const c_char),
     gather_metrics: unsafe extern "C" fn(*const c_char, *mut usize, *mut *mut c_char) -> *mut u8,
+    // Optional exports (bridges built before them still load):
+    /// `kb_next_done` with the metadata after the Rust chain ran.
+    next_done_meta: Option<NextDoneMetaFn>,
+    /// Whether a plugin is a `metadata.Provider`, and running it.
+    provides_metadata: Option<unsafe extern "C" fn(c_longlong) -> c_int>,
+    metadata: Option<MetadataFn>,
 }
 
 /// The loaded bridge library. It is never unloaded: a Go runtime can't be.
@@ -98,6 +127,10 @@ enum Event {
     Write(Vec<u8>),
     Next(u64, Vec<u8>),
     Done(u16, String),
+    /// An upstream lookup (`upstream.Lookup`) with this question.
+    Lookup(u64, Vec<u8>),
+    /// Metadata the Go plugins set or changed.
+    Meta(Vec<(String, String)>),
 }
 
 static PENDING: LazyLock<Mutex<HashMap<u64, mpsc::UnboundedSender<Event>>>> = LazyLock::new(Default::default);
@@ -116,8 +149,21 @@ fn send(token: u64, ev: Event) {
         call.event(ev);
         return;
     }
-    if let Some(tx) = PENDING.lock().unwrap().get(&token) {
-        let _ = tx.send(ev);
+    let ev = match PENDING.lock().unwrap().get(&token) {
+        Some(tx) => match tx.send(ev) {
+            Ok(()) => return,
+            Err(e) => e.0,
+        },
+        None => ev,
+    };
+    // The request is gone (its client went away): a goroutine waiting
+    // for its call to next or its lookup would wait forever.
+    if let Event::Next(t, _) | Event::Lookup(t, _) = ev
+        && let Some(b) = BRIDGE.get()
+    {
+        // SAFETY: as in run_next's callers; a nested call into Go from
+        // its callback, which cgo allows. The Go side doesn't block.
+        unsafe { (b.api.next_done)(t, 2, std::ptr::null(), 0, c"request abandoned".as_ptr()) };
     }
 }
 
@@ -140,6 +186,27 @@ extern "C" fn on_next(token: u64, next_token: u64, msg: *const u8, len: usize) {
         unsafe { std::slice::from_raw_parts(msg, len) }.to_vec()
     };
     send(token, Event::Next(next_token, b));
+}
+
+extern "C" fn on_lookup(token: u64, lookup_token: u64, msg: *const u8, len: usize) {
+    let b = if msg.is_null() {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(msg, len) }.to_vec()
+    };
+    send(token, Event::Lookup(lookup_token, b));
+}
+
+/// `json` is a NUL-terminated JSON object of strings.
+extern "C" fn on_meta(token: u64, json: *const c_char) {
+    if json.is_null() {
+        return;
+    }
+    let s = unsafe { CStr::from_ptr(json) }.to_string_lossy();
+    let kv = parse_string_map(&s);
+    if !kv.is_empty() {
+        send(token, Event::Meta(kv));
+    }
 }
 
 extern "C" fn on_done(token: u64, rcode: c_int, err: *const c_char) {
@@ -191,6 +258,10 @@ impl Bridge {
             serve_sync: sym!(b"kb_serve_sync"),
             next_done: sym!(b"kb_next_done"),
             gather_metrics: sym!(b"kb_gather_metrics"),
+            // SAFETY (the optional ones): as for sym!
+            next_done_meta: unsafe { lib.get(b"kb_next_done_meta") }.ok().map(|s| *s),
+            provides_metadata: unsafe { lib.get(b"kb_provides_metadata") }.ok().map(|s| *s),
+            metadata: unsafe { lib.get(b"kb_metadata") }.ok().map(|s| *s),
         };
         // SAFETY: plain calls into the bridge; returned strings are freed
         // with kb_free.
@@ -203,6 +274,11 @@ impl Bridge {
                 ));
             }
             (api.init)(on_write, on_next, on_done);
+            // Upstream lookups and metadata from Go. Without kb_init2 (an
+            // older bridge) a Go plugin's lookups fail as they always did.
+            if let Ok(init2) = lib.get::<unsafe extern "C" fn(LookupFn, MetaFn)>(b"kb_init2") {
+                init2(on_lookup, on_meta);
+            }
             // -log-format=json: Go plugins log JSON records too. Bridges
             // built before kb_log_format keep logging text.
             if kerndns_core::log::is_json()
@@ -305,6 +381,30 @@ impl Bridge {
         // SAFETY: plain call.
         unsafe { (self.api.ready)(h) == 1 }
     }
+
+    fn provides_metadata(&self, h: i64) -> bool {
+        // SAFETY: plain call.
+        self.api.provides_metadata.is_some_and(|f| unsafe { f(h) } == 1)
+    }
+
+    /// Answer a call to next or a lookup, with the metadata after it if
+    /// the bridge takes it.
+    fn next_done(&self, token: u64, code: u16, out: &[u8], err: &CStr, meta: Option<&CStr>) {
+        // SAFETY: the Go side copies the buffers before returning.
+        unsafe {
+            match (self.api.next_done_meta, meta) {
+                (Some(f), Some(m)) => f(
+                    token,
+                    c_int::from(code),
+                    out.as_ptr(),
+                    out.len(),
+                    err.as_ptr(),
+                    m.as_ptr(),
+                ),
+                _ => (self.api.next_done)(token, c_int::from(code), out.as_ptr(), out.len(), err.as_ptr()),
+            }
+        }
+    }
 }
 
 /// The Go registry for one scrape, in the format `accept` asks for.
@@ -340,6 +440,15 @@ fn json_string(s: &str) -> String {
     }
     o.push('"');
     o
+}
+
+/// A JSON object of strings from the bridge (metadata); anything else is
+/// empty.
+fn parse_string_map(s: &str) -> Vec<(String, String)> {
+    match serde_json::from_str::<HashMap<String, String>>(s) {
+        Ok(m) => m.into_iter().collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The JSON array of strings the bridge returns for its plugin list.
@@ -435,6 +544,13 @@ impl PluginFactory for GoFactory {
         c.on_shutdown(move || b.shutdown(h));
         let b = self.bridge.clone();
         kerndns_core::readiness::register(self.name, move || b.ready(h));
+        let metadata = Metadata::of(c.config);
+        if self.bridge.provides_metadata(h) {
+            metadata.add_provider(Arc::new(GoMetadata {
+                bridge: self.bridge.clone(),
+                handle: h,
+            }));
+        }
         let (b, name) = (self.bridge.clone(), self.name);
         let sync = SYNC.get().is_some_and(|s| s.iter().any(|p| p == name));
         c.add_plugin(move |next| {
@@ -444,6 +560,7 @@ impl PluginFactory for GoFactory {
                 name,
                 next,
                 sync,
+                metadata: metadata.clone(),
             })
         });
         Ok(())
@@ -457,6 +574,50 @@ pub struct GoPlugin {
     name: &'static str,
     next: Next,
     sync: bool,
+    /// The block's metadata: Go plugins set metadata only if it's enabled.
+    metadata: Metadata,
+}
+
+/// A Go plugin that is a `metadata.Provider`: the block's `metadata`
+/// plugin collects its values with the Rust providers'. It runs on the
+/// calling thread, like the Rust providers (they look at the request
+/// only, e.g. `kubernetes` finds the client's pod in its cache).
+struct GoMetadata {
+    bridge: Arc<Bridge>,
+    handle: i64,
+}
+
+impl MetadataProvider for GoMetadata {
+    fn metadata(&self, ctx: &mut Context, req: &Request) {
+        let Some(f) = self.bridge.api.metadata else { return };
+        let wire = match &req.wire {
+            Some(b) => b.to_vec(),
+            None => match to_wire(&req.msg) {
+                Ok(b) => b,
+                Err(_) => return,
+            },
+        };
+        let proto = if req.proto() == "udp" { "udp" } else { "tcp" };
+        let (remote, local) = (cstring(&req.remote.to_string()), cstring(&req.local.to_string()));
+        let (proto, server) = (cstring(proto), cstring(&ctx.server));
+        // SAFETY: the bridge copies every argument; the result is freed
+        // with kb_free.
+        let p = unsafe {
+            f(
+                self.handle,
+                wire.as_ptr(),
+                wire.len(),
+                remote.as_ptr(),
+                local.as_ptr(),
+                proto.as_ptr(),
+                server.as_ptr(),
+            )
+        };
+        if p.is_null() {
+            return;
+        }
+        ctx.metadata.extend(parse_string_map(&self.bridge.take(p)));
+    }
 }
 
 /// One synchronous call: what the Go plugin wrote and returned, and what
@@ -471,23 +632,31 @@ struct SyncCall<'a> {
 
 impl SyncCall<'_> {
     fn event(&mut self, ev: Event) {
+        // SAFETY: serve_dns holds the &mut Context and doesn't touch it
+        // while the synchronous call runs.
+        let ctx = unsafe { &mut *self.ctx };
+        let bridge = &self.plugin.bridge;
         match ev {
             Event::Write(b) => self.writes.push(b),
             Event::Done(code, err) => self.done = Some((code, err)),
+            Event::Meta(kv) => ctx.metadata.extend(kv),
             Event::Next(nt, b) => {
-                // SAFETY: serve_dns holds the &mut Context and doesn't touch
-                // it while the synchronous call runs.
-                let ctx = unsafe { &mut *self.ctx };
-                let fut = run_next(self.plugin.name, &self.plugin.next, ctx, self.req, &b);
-                let (code, out, err) = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(fut));
-                let err = cstring(&err);
-                // SAFETY: as in serve_dns; the Go side doesn't keep the buffer.
-                unsafe {
-                    (self.plugin.bridge.api.next_done)(nt, c_int::from(code), out.as_ptr(), out.len(), err.as_ptr())
-                };
+                let (code, out, err) = block_on(run_next(self.plugin.name, &self.plugin.next, ctx, self.req, &b));
+                let meta = self.plugin.metadata.enabled().then(|| cstring(&meta_json(ctx)));
+                bridge.next_done(nt, code, &out, &cstring(&err), meta.as_deref());
+            }
+            Event::Lookup(lt, b) => {
+                let (code, out, err) = block_on(run_lookup(ctx, self.req, &b));
+                bridge.next_done(lt, code, &out, &cstring(&err), None);
             }
         }
     }
+}
+
+/// Run `fut` to completion on this runtime worker thread (synchronous
+/// mode; the runtime moves its other tasks off this thread meanwhile).
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(fut))
 }
 
 /// Unregisters the token if the request is abandoned midway.
@@ -525,7 +694,13 @@ impl Handler for GoPlugin {
         };
         let proto = if req.proto() == "udp" { "udp" } else { "tcp" };
         let (remote, local) = (cstring(&req.remote.to_string()), cstring(&req.local.to_string()));
-        let (proto, server, meta) = (cstring(proto), cstring(&ctx.server), cstring(&meta_json(ctx)));
+        // "": no metadata plugin in the block, so Go plugins set none
+        let meta = if self.metadata.enabled() {
+            meta_json(ctx)
+        } else {
+            String::new()
+        };
+        let (proto, server, meta) = (cstring(proto), cstring(&ctx.server), cstring(&meta));
         // block_in_place (for a call to next) needs the multi-thread runtime
         let multi = tokio::runtime::Handle::try_current()
             .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
@@ -555,11 +730,11 @@ impl Handler for GoPlugin {
                 meta.as_ptr(),
             )
         };
-        let next_done = |nt: u64, code: u16, out: &[u8], err: &CStr| {
-            // SAFETY: as above.
-            unsafe { (self.bridge.api.next_done)(nt, c_int::from(code), out.as_ptr(), out.len(), err.as_ptr()) };
+        let next_done = |nt: u64, code: u16, out: &[u8], err: &CStr, meta: Option<&CStr>| {
+            self.bridge.next_done(nt, code, out, err, meta)
         };
-        drive(self.name, &self.next, ctx, w, req, &mut rx, next_done).await
+        let meta = self.metadata.enabled();
+        drive(self.name, &self.next, ctx, w, req, &mut rx, meta, next_done).await
     }
 }
 
@@ -588,7 +763,9 @@ fn done_result(name: &'static str, code: u16, err: String) -> HandlerResult {
 }
 
 /// Handle the events of one asynchronous request until the Go plugin is
-/// done; `next_done` answers its calls to next.
+/// done; `next_done` answers its calls to next and its lookups (with the
+/// metadata after next if `meta`).
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     name: &'static str,
     next: &Next,
@@ -596,15 +773,22 @@ async fn drive(
     w: &mut dyn ResponseWriter,
     req: &Request,
     rx: &mut mpsc::UnboundedReceiver<Event>,
-    next_done: impl Fn(u64, u16, &[u8], &CStr),
+    meta: bool,
+    next_done: impl Fn(u64, u16, &[u8], &CStr, Option<&CStr>),
 ) -> HandlerResult {
     while let Some(ev) = rx.recv().await {
         match ev {
             Event::Write(b) => write_from_go(name, w, &b).await?,
             Event::Next(nt, b) => {
                 let (code, out, err) = run_next(name, next, ctx, req, &b).await;
-                next_done(nt, code, &out, &cstring(&err));
+                let m = meta.then(|| cstring(&meta_json(ctx)));
+                next_done(nt, code, &out, &cstring(&err), m.as_deref());
             }
+            Event::Lookup(lt, b) => {
+                let (code, out, err) = run_lookup(ctx, req, &b).await;
+                next_done(lt, code, &out, &cstring(&err), None);
+            }
+            Event::Meta(kv) => ctx.metadata.extend(kv),
             Event::Done(code, err) => return done_result(name, code, err),
         }
     }
@@ -682,6 +866,37 @@ async fn run_next(
     (code, out, err)
 }
 
+/// A Go plugin's `upstream.Lookup` of the question in `wire`: resolved
+/// through the server that received `req`, nested in `ctx` (its depth
+/// limit and CNAME chase), as [`kerndns_core::upstream::lookup`] does for
+/// Rust plugins. Returns what goes back to Go: (rcode, the answer with a
+/// 2-byte length, error text); the rcode is NOERROR when there is an
+/// answer (its own rcode is in the message).
+async fn run_lookup(ctx: &Context, req: &Request, wire: &[u8]) -> (u16, Vec<u8>, String) {
+    let mut r = req.clone();
+    match Message::from_vec(wire) {
+        Ok(m) if m.queries.len() != 1 => return (2, Vec::new(), "lookup without one question".into()),
+        Ok(m) => r.msg = m,
+        Err(e) => return (2, Vec::new(), e.to_string()),
+    }
+    r.wire = None;
+    let q = r.msg.queries[0].clone();
+    match kerndns_core::upstream::lookup(ctx, &r, q.name(), q.query_type()).await {
+        Ok(Some(m)) => {
+            let mut out = Vec::new();
+            if let Ok(b) = to_wire(&m)
+                && let Ok(n) = u16::try_from(b.len())
+            {
+                out.extend_from_slice(&n.to_be_bytes());
+                out.extend_from_slice(&b);
+            }
+            (0, out, String::new())
+        }
+        Ok(None) => (2, Vec::new(), "the server wrote no response".into()),
+        Err(e) => (u16::from(e.rcode), Vec::new(), e.msg),
+    }
+}
+
 /// Entry points for the fuzz targets in `fuzz/`: what the Rust side does
 /// with data coming back from Go, without loading the library.
 #[doc(hidden)]
@@ -718,9 +933,16 @@ pub mod fuzz {
         }
         drop(tx);
         let done = std::cell::RefCell::new(Vec::new());
-        let res = drive("fuzz", next, ctx, w, req, &mut rx, |t, code, out, _err| {
-            done.borrow_mut().push((t, code, out.to_vec()))
-        })
+        let res = drive(
+            "fuzz",
+            next,
+            ctx,
+            w,
+            req,
+            &mut rx,
+            false,
+            |t, code, out, _err, _meta| done.borrow_mut().push((t, code, out.to_vec())),
+        )
         .await;
         (res, done.into_inner())
     }

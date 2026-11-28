@@ -1442,6 +1442,7 @@ dependencies = [
  "kerndns-core",
  "kerndns-corefile",
  "libloading",
+ "serde_json",
  "tokio",
 ]
 
