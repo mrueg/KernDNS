@@ -334,24 +334,39 @@ fn report_listeners(inst: &Instance) {
     let _ = out.flush();
 }
 
+/// Why a reload failed, as caddy's `Instance.Restart` reports it.
+struct ReloadError {
+    /// The error as `Restart` logs it (`Restart failed: ...`): its
+    /// deferred log sees the error before it is wrapped.
+    bare: String,
+    /// The error `Restart` returns: starting the new configuration fails
+    /// with `starting with listener file descriptors: ...`, a restart hook
+    /// of the running one with its error.
+    returned: String,
+}
+
 /// Load `text` and switch `inst` to it; on failure the running
-/// configuration stays. The error reads like caddy's `Instance.Restart`'s:
-/// starting the new configuration fails with `starting with listener file
-/// descriptors: ...`, a restart hook of the running one with its error.
+/// configuration stays.
 async fn reload(
     inst: &mut Instance,
     text: &str,
     path: &str,
     opts: &Options,
     registry: &kerndns_core::Registry,
-) -> Result<(), String> {
-    let starting = |e: &dyn std::fmt::Display| format!("starting with listener file descriptors: {e}");
+) -> Result<(), ReloadError> {
+    let starting = |e: String| ReloadError {
+        returned: format!("starting with listener file descriptors: {e}"),
+        bare: e,
+    };
     match kerndns_server::load(text, path, registry, opts) {
         Ok(plan) => inst.reload(plan).await.map_err(|e| match e {
-            kerndns_server::StartError::Restart(e) => e,
-            e => starting(&e),
+            kerndns_server::StartError::Restart(e) => ReloadError {
+                bare: e.clone(),
+                returned: e,
+            },
+            e => starting(e.to_string()),
         }),
-        Err(e) => Err(starting(&e)),
+        Err(e) => Err(starting(e.to_string())),
     }
 }
 
@@ -516,9 +531,9 @@ async fn serve_until_shutdown(
                                 }
                             }
                             Err(e) => {
-                                kerndns_core::error!("Restart failed: {e}");
+                                kerndns_core::error!("Restart failed: {}", e.bare);
                                 if report {
-                                    println!("KERNDNS_RELOAD_FAILED {}", e.replace('\n', " "));
+                                    println!("KERNDNS_RELOAD_FAILED {}", e.returned.replace('\n', " "));
                                 }
                             }
                         }
@@ -583,7 +598,8 @@ async fn serve_until_shutdown(
             Err(e) => {
                 // the old configuration still serves (Instance.Restart logs
                 // this after its restart-failed hooks), then the caller
-                kerndns_core::error!("Restart failed: {e}");
+                kerndns_core::error!("Restart failed: {}", e.bare);
+                let e = e.returned;
                 if force {
                     kerndns_core::error!("SIGUSR1: {e}");
                 } else {

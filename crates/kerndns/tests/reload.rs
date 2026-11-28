@@ -128,9 +128,13 @@ fn failed_reload_keeps_running_config() {
         srv.log().contains("Corefile changed but reload failed")
     });
     let log = srv.log();
-    let err = format!("starting with listener file descriptors: listen tcp 127.0.0.1:{busy_port}");
+    // caddy's deferred `Restart failed` log sees the error before
+    // `Instance.Restart` wraps it
+    let bare = format!("listen tcp 127.0.0.1:{busy_port}");
+    let err = format!("starting with listener file descriptors: {bare}");
     assert!(log.contains("[INFO] Reloading\n"), "{log}");
-    assert!(log.contains(&format!("[ERROR] Restart failed: {err}")), "{log}");
+    assert!(log.contains(&format!("[ERROR] Restart failed: {bare}")), "{log}");
+    assert!(!log.contains("Restart failed: starting"), "{log}");
     assert!(
         log.contains(&format!(
             "[ERROR] plugin/reload: Corefile changed but reload failed: {err}"
