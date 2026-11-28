@@ -646,11 +646,19 @@ async fn serve_until_shutdown(
         kerndns_core::info!(plugin = "reload", "Running configuration SHA512 = {h}");
     }
 
+    // the `reload` check runs on a ticker, like the plugin's: other
+    // events don't move it, a successful reload starts a new one
+    let mut ticker: Option<(std::time::Duration, tokio::time::Instant)> = None;
     loop {
         let interval = kerndns_core::reload::interval().filter(|_| reloadable);
+        ticker = match (interval, ticker) {
+            (Some(d), Some((t, at))) if t == d => Some((d, at)),
+            (Some(d), _) => Some((d, tokio::time::Instant::now() + d)),
+            (None, _) => None,
+        };
         let tick = async {
-            match interval {
-                Some(d) => tokio::time::sleep(d).await,
+            match ticker {
+                Some((_, at)) => tokio::time::sleep_until(at).await,
                 None => std::future::pending::<()>().await,
             }
         };
@@ -668,7 +676,13 @@ async fn serve_until_shutdown(
                     true
                 }
             },
-            _ = tick => false,
+            _ = tick => {
+                if let Some((d, at)) = &mut ticker {
+                    // a slow check drops the ticks it missed, like time.Ticker
+                    *at = (*at + *d).max(tokio::time::Instant::now());
+                }
+                false
+            }
             frame = next_control => {
                 match frame {
                     Some(Ok(Some(text))) => {
@@ -742,6 +756,8 @@ async fn serve_until_shutdown(
                 if force {
                     hash = loaded.or(new_hash);
                 }
+                // the new instance's reload check starts its own ticker
+                ticker = None;
                 // the new instance's startup logs its hash, then caddy says it's done
                 if let Some(h) = &hash
                     && kerndns_core::reload::interval().is_some()
