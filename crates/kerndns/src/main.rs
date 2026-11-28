@@ -20,6 +20,8 @@ const USAGE: &str = "Usage of kerndns:
         Corefile to load (default \"Corefile\"), \"stdin\" reads it from standard input
   -dns.port string
         Default port (default \"53\")
+  -log-format string
+        Log format (text or json) (default \"text\")
   -pidfile string
         Path to write pid file
   -plugins
@@ -48,20 +50,35 @@ struct Flags {
     bridge_sync: Vec<String>,
     conf: Option<String>,
     dns_port: Option<String>,
+    log_format: Option<String>,
     pidfile: Option<String>,
     plugins: bool,
     quiet: bool,
     version: bool,
     report_listeners: bool,
     control: bool,
+    /// Arguments after the flags, which CoreDNS refuses after setting up
+    /// logging.
+    extra: Vec<String>,
 }
 
 fn parse_flags(args: impl IntoIterator<Item = String>) -> Result<Flags, String> {
     let mut f = Flags::default();
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
-        let Some(stripped) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
-            return Err(format!("unexpected argument: {arg}"));
+        // like Go's flag package: flags end at the first non-flag or `--`
+        if arg == "--" {
+            f.extra.extend(it);
+            break;
+        }
+        let Some(stripped) = arg
+            .strip_prefix("--")
+            .or_else(|| arg.strip_prefix('-'))
+            .filter(|s| !s.is_empty())
+        else {
+            f.extra.push(arg);
+            f.extra.extend(it);
+            break;
         };
         let (name, inline) = match stripped.split_once('=') {
             Some((n, v)) => (n, Some(v.to_string())),
@@ -92,6 +109,7 @@ fn parse_flags(args: impl IntoIterator<Item = String>) -> Result<Flags, String> 
                     .collect()
             }
             "dns.port" => f.dns_port = Some(value(name)?),
+            "log-format" => f.log_format = Some(value(name)?),
             "pidfile" => f.pidfile = Some(value(name)?),
             "plugins" => f.plugins = boolean(&inline),
             "quiet" => f.quiet = boolean(&inline),
@@ -178,6 +196,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // like coremain.Run: logging is set up first, so later startup errors
+    // are JSON records too
+    if let Some(format) = &flags.log_format
+        && let Err(e) = kerndns_core::log::set_format(format)
+    {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
+    if !flags.extra.is_empty() {
+        kerndns_core::log::fatal(&format!("extra command line arguments: [{}]", flags.extra.join(" ")));
+        return ExitCode::FAILURE;
+    }
 
     if flags.version {
         println!("{}", version_string());
@@ -207,7 +237,7 @@ fn main() -> ExitCode {
                 b.register(&mut registry, &prefer);
             }
             Err(e) => {
-                eprintln!("{e}");
+                kerndns_core::log::fatal(&e);
                 return ExitCode::FAILURE;
             }
         }
@@ -226,7 +256,7 @@ fn main() -> ExitCode {
     let (corefile, path) = match read_corefile(&flags, &port) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{e}");
+            kerndns_core::log::fatal(&e);
             return ExitCode::FAILURE;
         }
     };
@@ -234,7 +264,7 @@ fn main() -> ExitCode {
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("failed to start runtime: {e}");
+            kerndns_core::log::fatal(&format!("failed to start runtime: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -248,7 +278,7 @@ async fn run(flags: Flags, corefile: String, path: String, port: String, registr
     let plan = match kerndns_server::load(&corefile, &path, &registry, &opts) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("{e}");
+            kerndns_core::log::fatal(&e.to_string());
             return ExitCode::FAILURE;
         }
     };
@@ -264,7 +294,7 @@ async fn run(flags: Flags, corefile: String, path: String, port: String, registr
     let mut inst = match started {
         Ok(i) => i,
         Err(e) => {
-            eprintln!("{e}");
+            kerndns_core::log::fatal(&e.to_string());
             return ExitCode::FAILURE;
         }
     };
@@ -272,30 +302,16 @@ async fn run(flags: Flags, corefile: String, path: String, port: String, registr
     if let Some(pidfile) = &flags.pidfile
         && let Err(e) = std::fs::write(pidfile, format!("{}\n", std::process::id()))
     {
-        eprintln!("failed to write pidfile {pidfile}: {e}");
+        let msg = format!("failed to write pidfile {pidfile}: {e}");
+        if kerndns_core::log::is_json() {
+            kerndns_core::log::print(format_args!("[ERROR] {msg}"));
+        } else {
+            eprintln!("{msg}");
+        }
     }
 
     if !flags.quiet {
-        for l in inst.listeners() {
-            let (scheme, addr) = l.label.split_once("://").unwrap_or(("dns", &l.label));
-            // a listener on a specific address (`bind`) says so, like `startUpZones`
-            let host = addr.rsplit_once(':').map_or("", |(h, _)| h);
-            let host = host.trim_start_matches('[').trim_end_matches(']');
-            let on = if host.is_empty() {
-                String::new()
-            } else {
-                format!(" on {host}")
-            };
-            for z in &l.zones {
-                let prefix = if scheme == "dns" {
-                    String::new()
-                } else {
-                    format!("{scheme}://")
-                };
-                println!("{prefix}{z}:{}{on}", l.port());
-            }
-        }
-        println!("{}", version_string());
+        print_startup(&inst);
     }
     if flags.report_listeners {
         report_listeners(&inst);
@@ -333,6 +349,49 @@ async fn run(flags: Flags, corefile: String, path: String, port: String, registr
         let _ = std::fs::remove_file(pidfile);
     }
     ExitCode::SUCCESS
+}
+
+/// The startup output: the zones each listener serves, like
+/// `startUpZones`, then the version. In JSON mode each listener's lines
+/// are one INFO record and the version another, like CoreDNS's
+/// `printStartup` and `coremain.Run`.
+fn print_startup(inst: &Instance) {
+    let json = kerndns_core::log::is_json();
+    for l in inst.listeners() {
+        let (scheme, addr) = l.label.split_once("://").unwrap_or(("dns", &l.label));
+        // a listener on a specific address (`bind`) says so, like `startUpZones`
+        let host = addr.rsplit_once(':').map_or("", |(h, _)| h);
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let on = if host.is_empty() {
+            String::new()
+        } else {
+            format!(" on {host}")
+        };
+        let prefix = if scheme == "dns" {
+            String::new()
+        } else {
+            format!("{scheme}://")
+        };
+        let zones: Vec<String> = l
+            .zones
+            .iter()
+            .map(|z| format!("{prefix}{z}:{}{on}", l.port()))
+            .collect();
+        if json {
+            if !zones.is_empty() {
+                kerndns_core::info!("{}", zones.join("\n"));
+            }
+        } else {
+            for z in zones {
+                println!("{z}");
+            }
+        }
+    }
+    if json {
+        kerndns_core::info!("{}", version_string());
+    } else {
+        println!("{}", version_string());
+    }
 }
 
 /// The `-report-listeners` lines for the running configuration.
@@ -841,6 +900,17 @@ mod tests {
         assert!(p(&["-conf"]).is_err());
         assert!(!p(&["-quiet=false"]).unwrap().quiet);
         assert!(p(&["-control"]).unwrap().control);
+        assert_eq!(p(&["-log-format=json"]).unwrap().log_format.as_deref(), Some("json"));
+        assert_eq!(
+            p(&["--log-format", "text"]).unwrap().log_format.as_deref(),
+            Some("text")
+        );
+        // flags end at the first non-flag or `--`, like Go's flag package
+        let f = p(&["-quiet", "a", "-version"]).unwrap();
+        assert!(f.quiet && !f.version);
+        assert_eq!(f.extra, ["a", "-version"]);
+        assert_eq!(p(&["--", "-x"]).unwrap().extra, ["-x"]);
+        assert_eq!(p(&["-"]).unwrap().extra, ["-"]);
     }
 
     #[test]

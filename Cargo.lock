@@ -1404,6 +1404,7 @@ dependencies = [
  "kerndns-kubernetes",
  "kerndns-plugins",
  "kerndns-server",
+ "serde_json",
  "sha2",
  "tokio",
 ]
