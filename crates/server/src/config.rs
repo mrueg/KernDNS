@@ -92,6 +92,10 @@ impl ListenerPlan {
 pub struct Plan {
     pub listeners: Vec<ListenerPlan>,
     pub hooks: Hooks,
+    /// The server blocks this plan was made from, imports and snippets
+    /// expanded (the default Corefile's for an empty one): what a reload
+    /// check compares, so it hashes the files as they were read.
+    pub blocks: Vec<kerndns_core::corefile::ServerBlock>,
     /// What setup replaced of the running configuration's global state,
     /// put back if this plan fails to start on reload.
     pub(crate) previous: Option<Previous>,
@@ -142,6 +146,7 @@ pub fn load(corefile: &str, path: &str, registry: &Registry, opts: &Options) -> 
     match setup(&blocks, path, registry, opts) {
         Ok(mut plan) => {
             plan.previous = Some(saved);
+            plan.blocks = blocks;
             Ok(plan)
         }
         Err(e) => {
@@ -262,6 +267,7 @@ fn setup(
     Ok(Plan {
         listeners: group_by_listener(&configs)?,
         hooks,
+        blocks: Vec::new(),
         previous: None,
     })
 }

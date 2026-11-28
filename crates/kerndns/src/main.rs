@@ -243,7 +243,17 @@ fn main() -> ExitCode {
 
 async fn run(flags: Flags, corefile: String, path: String, port: String, registry: kerndns_core::Registry) -> ExitCode {
     let opts = Options { dns_port: port };
-    let mut inst = match Instance::start(&corefile, &path, &registry, &opts).await {
+    let plan = match kerndns_server::load(&corefile, &path, &registry, &opts) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // the hash of what this instance parsed, not of a second read of its
+    // imports (CoreDNS #8642, after v1.15.0)
+    let hash = blocks_hash(&plan.blocks, &path);
+    let mut inst = match Instance::start_plan(plan).await {
         Ok(i) => i,
         Err(e) => {
             eprintln!("{e}");
@@ -300,7 +310,7 @@ async fn run(flags: Flags, corefile: String, path: String, port: String, registr
     });
 
     let report = flags.report_listeners;
-    serve_until_shutdown(&mut inst, &corefile, &path, &opts, &registry, control, report).await;
+    serve_until_shutdown(&mut inst, hash, &path, &opts, &registry, control, report).await;
     // caddy's ShutdownEvent comes before the shutdown callbacks
     inst.emit(kerndns_core::Event::Shutdown).await;
     inst.stop().await;
@@ -346,27 +356,32 @@ struct ReloadError {
 }
 
 /// Load `text` and switch `inst` to it; on failure the running
-/// configuration stays.
+/// configuration stays. Also returns the hash of the server blocks it
+/// loaded, if it could parse them.
 async fn reload(
     inst: &mut Instance,
     text: &str,
     path: &str,
     opts: &Options,
     registry: &kerndns_core::Registry,
-) -> Result<(), ReloadError> {
+) -> (Option<String>, Result<(), ReloadError>) {
     let starting = |e: String| ReloadError {
         returned: format!("starting with listener file descriptors: {e}"),
         bare: e,
     };
     match kerndns_server::load(text, path, registry, opts) {
-        Ok(plan) => inst.reload(plan).await.map_err(|e| match e {
-            kerndns_server::StartError::Restart(e) => ReloadError {
-                bare: e.clone(),
-                returned: e,
-            },
-            e => starting(e.to_string()),
-        }),
-        Err(e) => Err(starting(e.to_string())),
+        Ok(plan) => {
+            let hash = blocks_hash(&plan.blocks, path);
+            let res = inst.reload(plan).await.map_err(|e| match e {
+                kerndns_server::StartError::Restart(e) => ReloadError {
+                    bare: e.clone(),
+                    returned: e,
+                },
+                e => starting(e.to_string()),
+            });
+            (hash, res)
+        }
+        Err(e) => (None, Err(starting(e.to_string()))),
     }
 }
 
@@ -377,9 +392,13 @@ async fn reload(
 /// hash and `coredns_reload_version_info` match CoreDNS's for the same
 /// Corefile.
 fn config_hash(corefile: &str, path: &str) -> Option<String> {
+    blocks_hash(&kerndns_core::corefile::parse(corefile, path).ok()?, path)
+}
+
+/// [`config_hash`] of server blocks already parsed.
+fn blocks_hash(blocks: &[kerndns_core::corefile::ServerBlock], path: &str) -> Option<String> {
     use sha2::{Digest, Sha512};
-    let blocks = kerndns_core::corefile::parse(corefile, path).ok()?;
-    let json = caddy_json(&blocks, path);
+    let json = caddy_json(blocks, path);
     Some(
         Sha512::digest(json.as_bytes())
             .iter()
@@ -471,7 +490,7 @@ fn go_json_string(out: &mut String, s: &str) {
 /// plugin, when the Corefile's content changes.
 async fn serve_until_shutdown(
     inst: &mut Instance,
-    corefile: &str,
+    mut hash: Option<String>,
     path: &str,
     opts: &Options,
     registry: &kerndns_core::Registry,
@@ -483,7 +502,6 @@ async fn serve_until_shutdown(
     let mut int = signal(SignalKind::interrupt()).expect("SIGINT handler");
     let mut usr1 = signal(SignalKind::user_defined1()).expect("SIGUSR1 handler");
     let reloadable = path != "stdin";
-    let mut hash = config_hash(corefile, path);
     if kerndns_core::reload::interval().is_some()
         && let Some(h) = &hash
     {
@@ -523,7 +541,7 @@ async fn serve_until_shutdown(
                     Some(Ok(Some(text))) => {
                         // like caddy's Instance.Restart: always load, even if unchanged
                         kerndns_core::info!("Reloading");
-                        match reload(inst, &text, path, opts, registry).await {
+                        match reload(inst, &text, path, opts, registry).await.1 {
                             Ok(()) => {
                                 kerndns_core::info!("Reloading complete");
                                 if report {
@@ -578,14 +596,18 @@ async fn serve_until_shutdown(
         }
         // caddy's Instance.Restart logs this
         kerndns_core::info!("Reloading");
-        let res = reload(inst, &text, path, opts, registry).await;
-        if changed && let Some(h) = &new_hash {
+        let (loaded, res) = reload(inst, &text, path, opts, registry).await;
+        // what was loaded, if an import changed since the check read it
+        if changed && loaded.is_some() {
+            hash = loaded.clone();
+        }
+        if changed && let Some(h) = &hash {
             pm::RELOAD_INFO.with_label_values(&["sha512", h]).set(1.0);
         }
         match res {
             Ok(()) => {
                 if force {
-                    hash = new_hash;
+                    hash = loaded.or(new_hash);
                 }
                 // the new instance's startup logs its hash, then caddy says it's done
                 if let Some(h) = &hash
@@ -637,6 +659,26 @@ mod tests {
             r#"[{{"Keys":["example.org:1053","example.net:1053"],"Tokens":{{"errors":[{{"File":"","Line":11,"Text":"errors"}}],"log":[{{"File":"","Line":2,"Text":"log"}}],"reload":[{{"File":"","Line":5,"Text":"reload"}},{{"File":"","Line":5,"Text":"2s"}}],"template":[{{"File":"","Line":8,"Text":"template"}},{{"File":"","Line":8,"Text":"IN"}},{{"File":"","Line":8,"Text":"TXT"}},{{"File":"","Line":8,"Text":"example.org"}},{{"File":"","Line":8,"Text":"{{"}},{{"File":"","Line":9,"Text":"answer"}},{{"File":"","Line":9,"Text":"{{{{ .Name }}}} 60 IN TXT \"a\u003cb\u003e\u0026c\""}},{{"File":"","Line":10,"Text":"}}"}}],"whoami":[{{"File":"","Line":7,"Text":"whoami"}}]}}}},{{"Keys":[".:1053"],"Tokens":{{"reload":[{{"File":"","Line":15,"Text":"reload"}}],"whoami":[{{"File":"{extra}","Line":1,"Text":"whoami"}}]}}}}]"#
         );
         assert_eq!(caddy_json(&blocks, &path), want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The hash of a loaded plan is that of its Corefile with the imports
+    /// as they were read when it loaded, not as they are now.
+    #[test]
+    fn plan_hash_is_what_was_loaded() {
+        let dir = std::env::temp_dir().join(format!("kerndns-planhash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("extra.conf"), "whoami\n").unwrap();
+        let path = dir.join("Corefile").display().to_string();
+        let corefile = ".:1053 {\n    import extra.conf\n    reload\n}\n";
+        let registry = kerndns_plugins::registry();
+        let plan = kerndns_server::load(corefile, &path, &registry, &Options::default()).unwrap();
+        let loaded = blocks_hash(&plan.blocks, &path);
+        assert!(loaded.is_some());
+        assert_eq!(loaded, config_hash(corefile, &path));
+        std::fs::write(dir.join("extra.conf"), "log\nwhoami\n").unwrap();
+        assert_ne!(loaded, config_hash(corefile, &path));
+        assert_eq!(blocks_hash(&plan.blocks, &path), loaded);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
