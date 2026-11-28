@@ -238,7 +238,7 @@ impl PluginFactory for Setup {
         let k2 = k.clone();
         c.on_startup(move || {
             if k2.get().is_none() {
-                return Err("kubernetes plugin not loaded".into());
+                return Err("plugin/k8s_external: kubernetes plugin not loaded".into());
             }
             Ok(())
         });
