@@ -22,12 +22,11 @@ pub enum Policy {
 /// The `proxyproto` settings of a listener (`Config.ProxyProto*`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProxyProtoConfig {
-    /// `allow`: sources whose headers are used. Empty means all.
+    /// `allow`: sources whose headers are used.
     pub allow: Vec<(IpAddr, u8)>,
-    /// `default`: the policy for sources outside `allow`.
+    /// `default`: the policy for sources outside `allow` (all sources when
+    /// `allow` is empty).
     pub default: Policy,
-    /// Whether `default` was given (without `allow` it then applies to all).
-    pub default_set: bool,
     /// `udp_session_tracking`: how long a UDP header-only datagram's source
     /// is remembered for its sender. `None` disables tracking.
     pub udp_session_ttl: Option<Duration>,
@@ -42,7 +41,6 @@ impl Default for ProxyProtoConfig {
         ProxyProtoConfig {
             allow: Vec::new(),
             default: Policy::Ignore,
-            default_set: false,
             udp_session_ttl: None,
             udp_max_sessions: 0,
             tlv_metadata: false,
@@ -59,10 +57,10 @@ pub const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl ProxyProtoConfig {
     /// The connection policy for a peer (`ProxyProtoConnPolicy`).
+    /// Without `allow` every peer gets `default`, so a bare `proxyproto`
+    /// ignores headers (CoreDNS #8822, after v1.15.0; v1.15.0 used them
+    /// from every peer).
     pub fn policy(&self, upstream: IpAddr) -> Policy {
-        if self.allow.is_empty() {
-            return if self.default_set { self.default } else { Policy::Use };
-        }
         let ip = upstream.to_canonical();
         if self.allow.iter().any(|(net, len)| contains(*net, *len, ip)) {
             return Policy::Use;
@@ -76,7 +74,6 @@ impl ProxyProtoConfig {
     pub fn merge(&mut self, other: &ProxyProtoConfig) {
         self.allow = other.allow.clone();
         self.default = other.default;
-        self.default_set = other.default_set;
         if other.udp_session_ttl.is_some() {
             self.udp_session_ttl = other.udp_session_ttl;
         }
@@ -471,9 +468,10 @@ mod tests {
     fn policy() {
         let mut c = ProxyProtoConfig::default();
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        assert_eq!(c.policy(ip("192.0.2.1")), Policy::Use);
-        c.default_set = true;
+        // no allow list: every peer follows default, ignore unless set
         assert_eq!(c.policy(ip("192.0.2.1")), Policy::Ignore);
+        c.default = Policy::Use;
+        assert_eq!(c.policy(ip("192.0.2.1")), Policy::Use);
         c.allow = vec![(ip("192.168.1.0"), 24)];
         c.default = Policy::Reject;
         assert_eq!(c.policy(ip("192.168.1.7")), Policy::Use);

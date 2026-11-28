@@ -398,7 +398,9 @@ More wave 5 ports:
   `dns://`, `tls://`, `https://`, `grpc://`, `quic://` and `https3://`;
   `tlv_metadata` publishes `proxyproto/tlv` for `dns://`, `tls://`,
   `quic://` and `https3://`. Settings are fixed when a listener starts
-  (a reload that changes them warns).
+  (a reload that changes them warns). Without `allow` every peer follows
+  `default` (`ignore` unless set), so a bare `proxyproto` ignores headers;
+  CoreDNS 1.15.0 used them from every peer (see the table below).
 - `on` (caddy's `onevent`): `startup` commands run after the server
   starts and after every reload, `shutdown` commands on SIGTERM/SIGINT,
   `&` runs one in the background, `certrenew` is accepted and never fires.
@@ -498,6 +500,7 @@ strings) are not repeated.
 | `tsig` | a secret that isn't base64 fails at startup; CoreDNS fails each request it signs | not done: the startup error is clearer |
 | `multisocket` | `quic://` and `https3://` always use one socket | not done: QUIC listeners share one socket by design |
 | `proxyproto` | `quic://` and `https3://`: PROXY v2 headers on every datagram, the client and TLVs from the header (see above) | done |
+| `proxyproto` | without `allow` (a bare `proxyproto`, or `udp_session_tracking`/`tlv_metadata` only) CoreDNS 1.15.0 used the PROXY header from every peer, so any client that reached the listener could pick its source address; now every peer follows `default`, which is `ignore` unless set. **Behavior change:** a listener that relied on the implicit trust must list its proxies with `allow CIDR...` or, if only trusted proxies can reach it, set `default use` | done, follows CoreDNS #8822 (after v1.15.0) |
 | `proxyproto` | in a block with several keys (`quic://.:853 https3://.:443 { proxyproto }`) CoreDNS applies it to the first key's listener only (plugins are set up for the first key, and `propagateConfigParams` doesn't copy the PROXY settings); KernDNS applies it to every key | not done: CoreDNS's behavior looks unintended |
 | `dynupdate` | the ZONE argument isn't normalized like `plugin.Host` (reverse CIDRs, `dns://`, ports) | not done: zones are given as names in practice |
 | `loadbalance` | `prefer` inside a `weighted` block is accepted; CoreDNS rejects it | not done: harmless |

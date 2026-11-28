@@ -16,6 +16,10 @@
 //! address plugins see is the header's source. With `tlv_metadata` the
 //! PPv2 TLVs of `dns://`, `tls://`, `quic://` and `https3://` requests are
 //! published as the `proxyproto/tlv` metadata label (hex).
+//!
+//! Peers in `allow` have their headers used, every other peer follows
+//! `default` (`ignore` unless set). Without `allow` that is every peer, so
+//! a bare `proxyproto` ignores headers (CoreDNS #8822, after v1.15.0).
 
 use std::sync::Arc;
 
@@ -74,7 +78,6 @@ fn parse(c: &mut Controller<'_>) -> Result<ProxyProtoConfig, SetupError> {
                     }
                 }
                 "default" => {
-                    cfg.default_set = true;
                     let v = c.remaining_args();
                     if v.len() != 1 {
                         return Err(c.arg_err());
@@ -270,10 +273,22 @@ mod tests {
         let cfg = config("proxyproto {\ndefault reject\n}").unwrap().unwrap();
         assert_eq!(policy(&cfg, "192.0.2.1"), Policy::Reject);
         let cfg = config("proxyproto").unwrap().unwrap();
-        assert_eq!(policy(&cfg, "192.0.2.1"), Policy::Use);
+        assert_eq!(policy(&cfg, "192.0.2.1"), Policy::Ignore);
         let cfg = config("proxyproto {\nallow 192.168.1.1/32\n}").unwrap().unwrap();
         assert_eq!(policy(&cfg, "192.168.1.1"), Policy::Use);
         assert_eq!(policy(&cfg, "192.168.1.2"), Policy::Ignore);
+    }
+
+    // setup_test.go: TestUnsafeDefaultIsIgnored, TestExplicitUseWithoutAllow
+    // (CoreDNS #8822, after v1.15.0)
+    #[test]
+    fn no_allow_follows_default() {
+        for input in ["proxyproto", "proxyproto {\nallow\n}"] {
+            let cfg = config(input).unwrap().unwrap();
+            assert_eq!(policy(&cfg, "192.0.2.1"), Policy::Ignore, "{input}");
+        }
+        let cfg = config("proxyproto {\ndefault use\n}").unwrap().unwrap();
+        assert_eq!(policy(&cfg, "192.0.2.1"), Policy::Use);
     }
 
     // metadata_test.go
