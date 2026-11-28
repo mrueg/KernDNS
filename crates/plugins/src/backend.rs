@@ -968,6 +968,53 @@ mod tests {
             })
         }
 
+        /// A wildcard whose services share CNAME targets (the etcd
+        /// difftest's `*.other.test.` and `*.cname.test.`): each target is
+        /// chased once, so no record is repeated and a path converging on
+        /// a chased target is left out. CoreDNS v1.15.0 repeated the
+        /// CNAME and its data for every service; CoreDNS master answers as
+        /// here.
+        #[tokio::test]
+        async fn wildcard_answer_has_no_repeats() {
+            fn services(name: &str, qtype: RecordType) -> BackendResult<Vec<Service>> {
+                match name {
+                    "*.other.test." => Ok(vec![
+                        host("www.example.org"),
+                        host("www.example.org"),
+                        host("c1.other.test"),
+                        host("c1.other.test"),
+                        host("c2.other.test"),
+                    ]),
+                    "c1.other.test." => Ok(vec![host("c2.other.test")]),
+                    "c2.other.test." | "www.example.org." => Ok(leaf(qtype)),
+                    _ => not_found(),
+                }
+            }
+            for qtype in QTYPES {
+                let b = mock(services, lookup_cached);
+                let ctx = Context::new(".", "dns://:53");
+                let records = resolve(&b, &ctx, "other.test.", "*.other.test.", qtype).await.unwrap();
+                let got: Vec<(String, RecordType)> =
+                    records.iter().map(|r| (r.name.to_string(), r.record_type())).collect();
+                let want = [
+                    ("*.other.test.", RecordType::CNAME),
+                    ("www.example.org.", qtype),
+                    ("*.other.test.", RecordType::CNAME),
+                    ("c1.other.test.", RecordType::CNAME),
+                    ("c2.other.test.", qtype),
+                ]
+                .map(|(n, t)| (n.to_string(), t));
+                assert_eq!(got, want, "{qtype}: {records:?}");
+                let mut seen = HashSet::new();
+                assert!(
+                    records.iter().all(|r| seen.insert(r.to_string())),
+                    "{qtype}: {records:?}"
+                );
+                assert_eq!(count(&b.lookups, "www.example.org."), 1, "{qtype}");
+                assert_eq!(count(&b.backend_calls, "c2.other.test."), 1, "{qtype}");
+            }
+        }
+
         /// TestCNAMETargetsAreScopedToBackendEntry: the targets chased so far
         /// don't carry into a lookup, so each answer there is complete (and
         /// fit for a cache).
