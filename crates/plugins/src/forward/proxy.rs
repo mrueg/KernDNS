@@ -149,6 +149,9 @@ impl Transport {
 /// One upstream server.
 pub struct Proxy {
     pub addr: SocketAddr,
+    /// The address as written in the Corefile (`Proxy.Addr()`): CoreDNS
+    /// keeps IPv6 text as is (`[0388:d254::0001]:53`).
+    pub name: String,
     transport: Transport,
     fails: AtomicU32,
     pool: Mutex<Pool>,
@@ -169,6 +172,7 @@ impl Proxy {
     pub fn new(addr: SocketAddr, transport: Transport) -> Self {
         Self {
             addr,
+            name: addr.to_string(),
             transport,
             fails: AtomicU32::new(0),
             pool: Mutex::new(Pool::default()),
@@ -208,7 +212,7 @@ impl Proxy {
     /// The upstream's address without its transport (`Proxy.Addr`), for
     /// metadata and metric labels.
     pub fn display_addr(&self) -> String {
-        self.addr.to_string()
+        self.name.clone()
     }
 
     pub fn set_health_options(&self, interval: Duration, opts: Options) {
