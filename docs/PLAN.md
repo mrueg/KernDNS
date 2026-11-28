@@ -593,7 +593,7 @@ strings) are not repeated.
 | `ttl` (0..3600), `noendpoints`, `fallthrough [ZONES]`, `ignore empty_service`, `startup_timeout` | `setup.go` | same, same errors |
 | `multicluster [ZONES]` (MCS API: ServiceImports, EndpointSlices with `multicluster.kubernetes.io/service-name`) | `findMultiClusterServices`, own serial | same, incl. `endpoint.cluster.service...` names, the ServiceImport watch selected by `namespace_labels` (as CoreDNS does) and multicluster AXFR |
 | `zonal` (`topozone.pin\|prefer._zone.service.ns.svc.zone`), not with `noendpoints` | `parse.go`, `findServices` | same (NODATA for an empty zone, `prefer` falls back) |
-| EndpointSlices | ready condition only (nil = ready), all address types | same |
+| EndpointSlices | ready condition only (nil = ready); v1.15.0 copies every address type, so an FQDN slice's addresses become CNAMEs chased through the server | after v1.15.0, as in CoreDNS: only IPv4 and IPv6 slices publish endpoints, and each address must be an IP of the slice's family (an FQDN slice keeps the Service, with no endpoints) |
 | A, AAAA, SRV (named and unnamed ports), PTR (services, endpoints), ExternalName CNAME (+ upstream), headless + hostnames, `dns-version` TXT, NXDOMAIN vs NODATA, case preservation | handler, `plugin.A/SRV/...` | same (replayed cases) |
 | ExternalName targets that lead back to themselves (within a zone or across the plugin's zones) | `plugin.A/AAAA` | as in CoreDNS after v1.15.0: each target chased once, a target an outer lookup is chasing is skipped, 32 cross-zone lookups per query (see `etcd`), lookups nested at most 10 deep |
 | wildcard (`*`) queries | removed in CoreDNS 1.9: no special meaning | same |
