@@ -26,6 +26,18 @@ fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/plugin_cases")
 }
 
+/// The absolute path of `rel` in CoreDNS's source tree (a Go package's
+/// directory, the working directory of its tests).
+pub fn go_dir(rel: &str) -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../third_party/coredns")
+        .join(rel);
+    p.canonicalize()
+        .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// One extracted table.
 pub struct Table {
     pub id: String,
@@ -300,6 +312,15 @@ static NEXT_CALLS: std::sync::Mutex<BTreeMap<String, usize>> = std::sync::Mutex:
 
 type ReplyFn = Arc<dyn Fn(&Request) -> (Option<Message>, ResponseCode) + Send + Sync>;
 
+/// The metadata `nomad TAG meta` saw last, per tag.
+static METADATA: std::sync::Mutex<BTreeMap<String, std::collections::HashMap<String, String>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The request metadata the `nomad TAG meta` stand-in saw last.
+pub fn metadata_seen(tag: &str) -> std::collections::HashMap<String, String> {
+    METADATA.lock().unwrap().get(tag).cloned().unwrap_or_default()
+}
+
 /// Responses of `nomad TAG reply` per tag.
 static REPLIES: std::sync::Mutex<BTreeMap<String, ReplyFn>> = std::sync::Mutex::new(BTreeMap::new());
 
@@ -320,7 +341,9 @@ pub fn set_reply(tag: &str, f: impl Fn(&Request) -> (Option<Message>, ResponseCo
 ///
 /// - `nomad TAG rcode NAME`: `test.NextHandler(rcode, nil)`, writes nothing;
 /// - `nomad TAG error`: `test.ErrorHandler()`, writes SERVFAIL;
-/// - `nomad TAG reply`: runs what [`set_reply`] registered for TAG.
+/// - `nomad TAG reply`: runs what [`set_reply`] registered for TAG;
+/// - `nomad TAG meta`: records the request's metadata ([`metadata_seen`])
+///   and returns NOERROR without writing.
 ///
 /// Each call is counted under TAG ([`next_calls`]).
 struct TestNext;
@@ -329,6 +352,7 @@ enum NextMode {
     Rcode(ResponseCode),
     Error,
     Reply,
+    Meta,
 }
 
 struct TestNextHandler {
@@ -347,6 +371,7 @@ impl PluginFactory for TestNext {
         let (tag, mode) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             [tag, "error"] => (tag.to_string(), NextMode::Error),
             [tag, "reply"] => (tag.to_string(), NextMode::Reply),
+            [tag, "meta"] => (tag.to_string(), NextMode::Meta),
             [tag, "rcode", rc] => (
                 tag.to_string(),
                 NextMode::Rcode(match rc {
@@ -369,6 +394,7 @@ impl PluginFactory for TestNext {
                     NextMode::Rcode(rc) => NextMode::Rcode(rc),
                     NextMode::Error => NextMode::Error,
                     NextMode::Reply => NextMode::Reply,
+                    NextMode::Meta => NextMode::Meta,
                 },
             })
         });
@@ -382,10 +408,14 @@ impl Handler for TestNextHandler {
         "nomad"
     }
 
-    async fn serve_dns(&self, _: &mut Context, w: &mut dyn ResponseWriter, req: &Request) -> HandlerResult {
+    async fn serve_dns(&self, ctx: &mut Context, w: &mut dyn ResponseWriter, req: &Request) -> HandlerResult {
         *NEXT_CALLS.lock().unwrap().entry(self.tag.clone()).or_default() += 1;
         match self.mode {
             NextMode::Rcode(rc) => Ok(rc),
+            NextMode::Meta => {
+                METADATA.lock().unwrap().insert(self.tag.clone(), ctx.metadata.clone());
+                Ok(ResponseCode::NoError)
+            }
             NextMode::Error => {
                 let _ = w.write_msg(req.error_reply(ResponseCode::ServFail)).await;
                 Ok(ResponseCode::ServFail)

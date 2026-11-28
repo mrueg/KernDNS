@@ -1,4 +1,4 @@
-//! Policy plugins: acl.
+//! Policy plugins: acl; and forward, grpc and tls setup tables.
 
 use kerndns_core::proto::rr::rdata::opt::EdnsOption;
 
@@ -38,11 +38,85 @@ pub async fn forward(r: &mut Run) {
         "expectedErr",
         Some("expectedErr"),
     );
+    resolvconf(r, kerndns_plugins::forward::upstream_names);
 }
 
-/// tls acme_test.go: TestParseACMETLSErrors (setup fails with `want`).
+/// tls acme_test.go: TestParseACMETLSErrors (setup fails with `want`);
+/// tls_test.go: TestTLS, whose certificates are relative to the Go
+/// package directory (the test's working directory): here the `root`.
 pub async fn tls(r: &mut Run) {
     setup_rows(r, "TestParseACMETLSErrors/tests", "input", "want", Some("want"));
+    let root = go_dir("plugin/tls");
+    let o = SetupOpts {
+        root: Some(&root),
+        ..Default::default()
+    };
+    setup_rows_with(r, "TestTLS/tests", "input", "shouldErr", Some("expectedErrContent"), &o);
+}
+
+/// setup_test.go: TestSetupResolvconf. The Go test writes its resolv.conf
+/// files into its working directory; here into a temporary directory,
+/// with the file names in the input made absolute. `expectedNames` are
+/// the proxies' names (`Proxy.Addr()`).
+fn resolvconf(r: &mut Run, names: fn(&[String]) -> Result<Vec<String>, String>) {
+    let dir = TempDir::new();
+    let files = [
+        ("resolv.conf", "nameserver 10.10.255.252\nnameserver 10.10.255.253"),
+        (
+            "resolv-ipv6.conf",
+            "nameserver 0388:d254:7aec:6892:9f7f:e93b:5806:1b0f%en0",
+        ),
+        ("empty.conf", "# nameserver 1.1.1.1\n# nameserver 1.0.0.1"),
+        ("null.conf", ""),
+    ];
+    let paths: Vec<(&str, String)> = files.iter().map(|(n, c)| (*n, dir.write(n, c))).collect();
+    let id = "TestSetupResolvconf/tests";
+    for (row, v) in r.rows(id) {
+        // `null.conf` is in the Go test's t.TempDir()
+        let args: Vec<String> = str_of(&v["input"])
+            .split_whitespace()
+            .map(|a| {
+                let base = a.rsplit('/').next().unwrap_or(a);
+                match paths.iter().find(|(n, _)| *n == base) {
+                    Some((_, p)) => p.clone(),
+                    None => a.to_string(),
+                }
+            })
+            .collect();
+        let input = args.join(" ");
+        let res = match (setup(&input), v["shouldErr"].as_bool().unwrap_or(false)) {
+            (Ok(()), true) => Err(format!("expected an error for {input:?}")),
+            (Err(e), false) => Err(format!("unexpected error for {input:?}: {e}")),
+            (Err(e), true) => {
+                let want = str_of(&v["expectedErr"]);
+                if e.contains(want) {
+                    Ok(())
+                } else {
+                    Err(format!("error {e:?} does not contain {want:?}"))
+                }
+            }
+            (Ok(()), false) => names(&args[2..]).and_then(|got| {
+                let want: Vec<&str> = v["expectedNames"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(str_of)
+                    .collect();
+                for (j, n) in want.iter().enumerate() {
+                    if got.get(j).map(String::as_str) != Some(*n) {
+                        return Err(format!("{j}: expected {n:?}, got {:?}", got.get(j)));
+                    }
+                }
+                Ok(())
+            }),
+        };
+        r.check(id, &row, res);
+    }
+}
+
+/// grpc setup_test.go: TestSetupResolvconf.
+pub async fn grpc(r: &mut Run) {
+    resolvconf(r, kerndns_plugins::grpc::upstream_names);
 }
 
 /// acl_test.go and setup_test.go.

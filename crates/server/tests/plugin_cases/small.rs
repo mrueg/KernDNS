@@ -1,8 +1,11 @@
-//! Plugins with one or two small tables: any, chaos, whoami, minimal.
+//! Plugins with one or two small tables: any, chaos, whoami, minimal,
+//! geoip.
 
 use kerndns_core::Protocol;
 use kerndns_core::proto::op::ResponseCode;
 use kerndns_core::proto::rr::{DNSClass, RData};
+
+use kerndns_core::proto::rr::rdata::opt::{ClientSubnet, EdnsOption};
 
 use crate::harness::*;
 
@@ -222,6 +225,63 @@ pub async fn minimal(r: &mut Run) {
             }
             Ok(())
         })();
+        r.check(id, &row, res);
+    }
+}
+
+/// geoip: TestGeoIPParse and TestMetadata. The Go tests open the
+/// databases relative to the package directory (their working
+/// directory); here `testdata/` is made absolute.
+pub async fn geoip(r: &mut Run) {
+    let testdata = format!("{}/", go_dir("plugin/geoip/testdata"));
+    let id = "TestGeoIPParse/tests";
+    for (row, v) in r.rows(id) {
+        // the parsed database type (`expectedDBType`) is a Go internal
+        let config = str_of(&v["config"]).replace("testdata/", &testdata);
+        let res = match (setup(&config), v["shouldErr"].as_bool().unwrap_or(false)) {
+            (Ok(()), false) => Ok(()),
+            (Ok(()), true) => Err(format!("expected an error for {config:?}")),
+            (Err(e), false) => Err(format!("unexpected error for {config:?}: {e}")),
+            (Err(e), true) => {
+                let want = str_of(&v["expectedErr"]);
+                if e.contains(want) {
+                    Ok(())
+                } else {
+                    Err(format!("error {e:?} does not contain {want:?}"))
+                }
+            }
+        };
+        r.check(id, &row, res);
+    }
+
+    // newGeoIP(dbPath, edns-subnet) and the metadata for a client address,
+    // directly and from an ECS option of a client at 127.0.0.1
+    let id = "TestMetadata/tests";
+    for (row, v) in r.rows(id) {
+        let db = str_of(&v["dbPath"]).replace("testdata/", &testdata);
+        let (label, want, ip) = (str_of(&v["label"]), str_of(&v["expectedValue"]), str_of(&v["remoteIP"]));
+        let mut res = Ok(());
+        for subnet in [false, true] {
+            let tag = format!("geoip-{row}-{subnet}");
+            let opts = if subnet { " {\n  edns-subnet\n }" } else { "" };
+            let s = Server::new(&format!(".:53 {{\n metadata\n geoip {db}{opts}\n nomad {tag} meta\n}}")).await;
+            let mut m = question("example.org.", 1);
+            let remote = if subnet {
+                set_edns(&mut m, 4096, false);
+                let ecs = ClientSubnet::new(ip.parse().unwrap(), 32, 0);
+                m.edns.as_mut().unwrap().options_mut().insert(EdnsOption::Subnet(ecs));
+                "127.0.0.1:40212".to_string()
+            } else {
+                format!("{ip}:40212")
+            };
+            s.serve_from(m, &remote).await;
+            let got = metadata_seen(&tag).get(label).cloned();
+            if got.as_deref() != Some(want) {
+                res = Err(format!(
+                    "{label} (edns-subnet {subnet}): expected {want:?}, got {got:?}"
+                ));
+            }
+        }
         r.check(id, &row, res);
     }
 }
