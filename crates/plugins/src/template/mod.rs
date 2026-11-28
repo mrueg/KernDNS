@@ -16,8 +16,8 @@
 //! }
 //! ```
 //!
-//! The records are rendered with [`gotmpl`], a subset of Go's
-//! `text/template`; anything outside that subset is rejected at setup.
+//! The records are rendered with [`gotmpl`], a port of Go's
+//! `text/template` over the data CoreDNS gives its templates.
 //! `var` and `expr` are compiled and type checked at setup by
 //! [`crate::expr`], KernDNS's evaluator of the expr language subset
 //! listed there; expressions outside it are rejected at setup.
