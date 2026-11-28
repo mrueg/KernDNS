@@ -2,6 +2,7 @@
 //! only what DNS needs, never whole API objects.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use serde::Deserialize;
 
@@ -238,12 +239,25 @@ pub mod convert {
         };
         let mut index_ip = Vec::new();
         let mut zones = HashMap::new();
+        // Endpoint records are for IP addresses only: an FQDN slice keeps
+        // the Service but publishes nothing (its addresses would become
+        // CNAMEs chased through the server), and each address must be of
+        // the slice's family (the API server checks this; not every API
+        // implementation does).
+        let family = match e.address_type.as_str() {
+            "IPv4" => Some(false),
+            "IPv6" => Some(true),
+            _ => None,
+        };
         for end in e.endpoints.iter().flatten() {
             // a missing ready condition means ready
             if end.conditions.as_ref().and_then(|c| c.ready) == Some(false) {
                 continue;
             }
             for a in &end.addresses {
+                if !a.parse::<IpAddr>().is_ok_and(|ip| Some(ip.is_ipv6()) == family) {
+                    continue;
+                }
                 let target = end
                     .target_ref
                     .as_ref()
@@ -324,6 +338,95 @@ pub mod convert {
                     port: p.port,
                 })
                 .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use k8s_openapi::api::discovery::v1 as discovery;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+
+    use super::*;
+
+    /// TestEndpointSliceToEndpointsAddressTypes (CoreDNS after v1.15.0).
+    #[test]
+    fn endpoint_slice_address_types() {
+        let cases: [(&str, &str, &[&str], &[&str]); 7] = [
+            ("ipv4", "IPv4", &["172.0.0.1", "172.0.0.2"], &["172.0.0.1", "172.0.0.2"]),
+            (
+                "ipv4 slices drop ipv6 addresses",
+                "IPv4",
+                &["172.0.0.1", "fd00::1"],
+                &["172.0.0.1"],
+            ),
+            ("ipv6", "IPv6", &["fd00::1"], &["fd00::1"]),
+            (
+                "ipv6 slices drop ipv4 addresses",
+                "IPv6",
+                &["fd00::1", "172.0.0.1"],
+                &["fd00::1"],
+            ),
+            (
+                "fqdn slices publish no addresses",
+                "FQDN",
+                &["other.ns.svc.cluster.local", "db.example.com"],
+                &[],
+            ),
+            (
+                "unknown address types publish no addresses",
+                "Future",
+                &["172.0.0.1"],
+                &[],
+            ),
+            (
+                "non-ip address in an ip slice is dropped",
+                "IPv4",
+                &["172.0.0.1", "not-an-ip"],
+                &["172.0.0.1"],
+            ),
+        ];
+        for (name, address_type, addresses, want) in cases {
+            let slice = discovery::EndpointSlice {
+                metadata: ObjectMeta {
+                    name: Some("svc1-abcde".into()),
+                    namespace: Some("testns".into()),
+                    labels: Some(BTreeMap::from([(
+                        convert::SERVICE_NAME_LABEL.to_string(),
+                        "svc1".to_string(),
+                    )])),
+                    ..Default::default()
+                },
+                address_type: address_type.into(),
+                ports: Some(vec![Default::default()]),
+                endpoints: Some(
+                    addresses
+                        .iter()
+                        .map(|a| discovery::Endpoint {
+                            addresses: vec![a.to_string()],
+                            conditions: Some(discovery::EndpointConditions {
+                                ready: Some(true),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        })
+                        .collect(),
+                ),
+            };
+            for with_zones in [false, true] {
+                let e = convert::endpoint_slice(&slice, with_zones);
+                assert_eq!(e.index, "svc1.testns", "{name}");
+                let got: Vec<&str> = e
+                    .subsets
+                    .iter()
+                    .flat_map(|s| &s.addresses)
+                    .map(|a| a.ip.as_str())
+                    .collect();
+                assert_eq!(got, want, "{name}");
+                assert_eq!(e.index_ip, want, "{name}");
+            }
         }
     }
 }
