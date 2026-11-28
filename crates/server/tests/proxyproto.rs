@@ -122,7 +122,7 @@ async fn reject_drops_datagrams_with_a_header() {
 async fn tlv_metadata() {
     // the TLVs reach the metadata label (template prints it)
     let inst = start(
-        ".:0 {\n metadata\n proxyproto {\n  tlv_metadata\n }\n template IN TXT {\n  answer \"{{ .Name }} 60 IN TXT \\\"{{ .Meta \\\"proxyproto/tlv\\\" }}\\\"\"\n }\n}",
+        ".:0 {\n metadata\n proxyproto {\n  allow 127.0.0.0/8\n  tlv_metadata\n }\n template IN TXT {\n  answer \"{{ .Name }} 60 IN TXT \\\"{{ .Meta \\\"proxyproto/tlv\\\" }}\\\"\"\n }\n}",
     )
     .await;
     let port = inst.listeners()[0].udp.unwrap().port();

@@ -507,8 +507,16 @@ mod tests {
         b
     }
 
+    /// A configuration that uses every peer's header (`default use`).
+    fn use_all() -> ProxyProtoConfig {
+        ProxyProtoConfig {
+            default: Policy::Use,
+            ..Default::default()
+        }
+    }
+
     fn proxy(f: impl FnOnce(&mut ProxyProtoConfig)) -> UdpProxy {
-        let mut c = ProxyProtoConfig::default();
+        let mut c = use_all();
         f(&mut c);
         UdpProxy::new(Arc::new(c))
     }
@@ -524,14 +532,11 @@ mod tests {
         assert_eq!(d.client, "192.0.2.7:4242".parse().unwrap());
         assert_eq!(&pkt[d.offset..], b"dns");
 
-        let ignore = proxy(|c| c.default_set = true);
+        let ignore = proxy(|c| c.default = Policy::Ignore);
         let d = ignore.read(&pkt, peer()).unwrap().unwrap();
         assert_eq!((d.client, &pkt[d.offset..]), (peer(), &b"dns"[..]));
 
-        let reject = proxy(|c| {
-            c.default_set = true;
-            c.default = Policy::Reject;
-        });
+        let reject = proxy(|c| c.default = Policy::Reject);
         assert_eq!(
             reject.read(&pkt, peer()).unwrap_err(),
             "connection rejected by Proxy Protocol connection policy"
@@ -539,10 +544,7 @@ mod tests {
         // a datagram without a header is fine under reject
         assert_eq!(reject.read(b"dns", peer()).unwrap().unwrap().offset, 0);
 
-        let skip = proxy(|c| {
-            c.default_set = true;
-            c.default = Policy::Skip;
-        });
+        let skip = proxy(|c| c.default = Policy::Skip);
         assert_eq!(skip.read(&pkt, peer()).unwrap().unwrap().offset, 0);
     }
 
@@ -614,23 +616,19 @@ mod tests {
 
     #[tokio::test]
     async fn tcp_headers() {
-        let (client, rest, _) = tcp(
-            ProxyProtoConfig::default(),
-            b"PROXY TCP4 192.0.2.1 10.0.0.1 12345 53\r\n\x00\x02ab",
-        )
-        .await
-        .unwrap();
+        let (client, rest, _) = tcp(use_all(), b"PROXY TCP4 192.0.2.1 10.0.0.1 12345 53\r\n\x00\x02ab")
+            .await
+            .unwrap();
         assert_eq!(client, "192.0.2.1:12345".parse().unwrap());
         assert_eq!(rest, b"\x00\x02ab");
         // no header: everything is kept
-        let (client, rest, _) = tcp(ProxyProtoConfig::default(), b"\x00\x02ab").await.unwrap();
+        let (client, rest, _) = tcp(use_all(), b"\x00\x02ab").await.unwrap();
         assert_eq!((client, rest.as_slice()), (peer(), &b"\x00\x02ab"[..]));
         // a broken header closes the connection
-        assert!(tcp(ProxyProtoConfig::default(), b"PROXY TCP4 x\r\n").await.is_none());
+        assert!(tcp(use_all(), b"PROXY TCP4 x\r\n").await.is_none());
         // reject closes connections with a header
         let reject = ProxyProtoConfig {
             default: Policy::Reject,
-            default_set: true,
             ..Default::default()
         };
         assert!(tcp(reject, b"PROXY UNKNOWN\r\n").await.is_none());
@@ -639,7 +637,7 @@ mod tests {
         v2[13] = 0x11;
         let cfg = ProxyProtoConfig {
             tlv_metadata: true,
-            ..Default::default()
+            ..use_all()
         };
         let (client, rest, tlvs) = tcp(cfg, &v2).await.unwrap();
         assert_eq!(client, "192.0.2.5:99".parse().unwrap());
