@@ -42,6 +42,8 @@ pub struct ZoneHandler {
     /// answers REFUSED for such zones, like CoreDNS.
     pub chain: Next,
     pub debug: bool,
+    /// `errors { stacktrace }` in the block.
+    pub stacktrace: bool,
     pub allow_update: bool,
     /// `FilterFuncs` of the block (`view`).
     pub filters: Vec<Arc<dyn kerndns_core::plugin::RequestFilter>>,
@@ -340,6 +342,7 @@ fn group_by_listener(configs: &[BlockConfig]) -> Result<Vec<ListenerPlan>, LoadE
                 zone: Arc::from(key.zone.as_str()),
                 chain: cfg.chain(),
                 debug: cfg.debug,
+                stacktrace: cfg.stacktrace,
                 allow_update: cfg.allow_update,
                 filters: cfg.filters.clone(),
                 view_name: cfg.view_name.clone(),
