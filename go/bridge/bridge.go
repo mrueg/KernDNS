@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ import (
 	"github.com/coredns/coredns/core/dnsserver"
 	"github.com/coredns/coredns/plugin"
 	"github.com/coredns/coredns/plugin/metadata"
+	clog "github.com/coredns/coredns/plugin/pkg/log"
 	"github.com/coredns/coredns/plugin/ready"
 	"github.com/miekg/dns"
 	"github.com/prometheus/client_golang/prometheus"
@@ -79,6 +81,19 @@ func kb_version() C.int { return 2 }
 //export kb_init
 func kb_init(w C.kb_write_fn, n C.kb_next_fn, d C.kb_done_fn) {
 	C.kb_set_callbacks(w, n, d)
+}
+
+// kb_log_format switches the bridge's CoreDNS logging to format ("text"
+// or "json", from KernDNS's -log-format), so Go plugins log like the
+// Rust ones. It returns NULL or an error. Optional: older KernDNS builds
+// don't call it.
+//
+//export kb_log_format
+func kb_log_format(format *C.char) *C.char {
+	if err := clog.Configure(C.GoString(format), os.Stdout); err != nil {
+		return cstr(err.Error())
+	}
+	return nil
 }
 
 //export kb_free
