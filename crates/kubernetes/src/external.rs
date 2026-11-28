@@ -377,8 +377,15 @@ impl Handler for External {
                 for s in &svc {
                     match s.host_type() {
                         HostType::Cname => {
-                            m.answers.push(s.new_cname(&qname, &s.host));
+                            // one chase per distinct target: each lookup re-enters
+                            // the server, and a headless Service can list the same
+                            // name many times
                             let target = format!("{}.", s.host.trim_end_matches('.'));
+                            let canonical = target.to_ascii_lowercase();
+                            if canonical == st.name() || !dup.insert(canonical) {
+                                continue;
+                            }
+                            m.answers.push(s.new_cname(&qname, &s.host));
                             if let Some(resp) = b.lookup(ctx, &st, &target, req.qtype()).await {
                                 m.metadata.truncation |= resp.metadata.truncation;
                                 m.answers.extend(resp.answers);

@@ -1248,3 +1248,70 @@ fn ttl_parsing() {
         assert_eq!(parse_ttl(input).ok(), want, "{input:?}");
     }
 }
+
+/// The server for the CNAME chase tests below: `etcd` for `example.org.`
+/// and `example.net.`, and lookups that re-enter it as nested requests.
+struct SelfServer(Arc<dyn Handler>);
+
+#[async_trait]
+impl kerndns_core::Upstream for SelfServer {
+    async fn lookup(
+        &self,
+        ctx: &Context,
+        req: &Request,
+        name: &kerndns_core::proto::rr::Name,
+        qtype: RecordType,
+    ) -> Result<Option<Message>, PluginError> {
+        let mut r = req.clone();
+        r.msg.queries = vec![kerndns_core::proto::op::Query::query(name.clone(), qtype)];
+        let mut c = Context::new(".", "dns://:53");
+        c.upstream = ctx.upstream.clone();
+        c.nest_in(ctx);
+        let mut w = kerndns_core::CaptureWriter::new();
+        self.0.serve_dns(&mut c, &mut w, &r).await?;
+        Ok(w.msg().cloned())
+    }
+}
+
+async fn serve_self(services: &[Svc], qname: &str) -> Message {
+    let e = Etcd::new(vec!["example.org.".into(), "example.net.".into()], mem(services));
+    let h: Arc<dyn Handler> = Arc::new(handler(e));
+    let mut ctx = Context::new(".", "dns://:53");
+    ctx.upstream = Some(Arc::new(SelfServer(h.clone())));
+    let mut w = kerndns_core::CaptureWriter::new();
+    let _ = h
+        .serve_dns(&mut ctx, &mut w, &query(qname, RecordType::A, "10.0.0.1:4000"))
+        .await;
+    w.msg().cloned().expect("a response")
+}
+
+/// TestEtcdCacheCrossZoneCNAMEConvergence (CoreDNS after v1.15.0): two
+/// branches across the zones that converge on one name are both answered.
+/// (That the nested answers are complete, so a cache may keep them, is
+/// `backend::tests::chase::targets_are_scoped_to_backend_entry`.)
+#[tokio::test]
+async fn cross_zone_cname_convergence() {
+    let services = [
+        host("x1.a.example.org.", "b.example.net."),
+        host("x2.a.example.org.", "c.example.net."),
+        host("b.example.net.", "d.example.org."),
+        host("c.example.net.", "d.example.org."),
+        host("d.example.org.", "192.0.2.1"),
+    ];
+    let m = serve_self(&services, "a.example.org.").await;
+    assert_eq!(m.answers.len(), 6, "{:?}", m.answers);
+}
+
+/// TestEtcdCNAMECrossZoneLookupBudget (CoreDNS after v1.15.0).
+#[tokio::test]
+async fn cname_cross_zone_lookup_budget() {
+    let services: Vec<Svc> = (0..=crate::backend::MAX_CNAME_LOOKUPS)
+        .map(|i| {
+            let key: &'static str = Box::leak(format!("x{i}.limit.example.org.").into_boxed_str());
+            let target: &'static str = Box::leak(format!("target{i}.example.net.").into_boxed_str());
+            host(key, target)
+        })
+        .collect();
+    let m = serve_self(&services, "limit.example.org.").await;
+    assert_eq!(m.metadata.response_code, ResponseCode::ServFail);
+}

@@ -287,7 +287,11 @@ and a `LeaseTimeToLive` per key with a lease) and leaves caching to
 `any`), groups, SRV weights per priority, `targetstrip`, CNAME chasing
 in and out of the zone (out of zone through the server, like
 `upstream`), the time-based SOA serial, lease TTL bounds and
-`no_apex_fallback` behave as in CoreDNS. CoreDNS's etcd plugin has no
+`no_apex_fallback` behave as in CoreDNS. The CNAME chase follows CoreDNS
+after v1.15.0: a target is chased once per backend lookup, a target that
+an outer lookup is already chasing is skipped, and one client query makes
+at most 32 cross-zone CNAME lookups (then SERVFAIL); in v1.15.0 repeated
+and converging targets fanned out without bound. CoreDNS's etcd plugin has no
 metrics of its own. The table tests of `plugin/etcd` and `plugin/etcd/msg`
 run against an in-memory key space; `cargo xtask etcd-difftest` serves
 the benchmark's 500 services plus the unit tests' records, leases, long
@@ -591,6 +595,7 @@ strings) are not repeated.
 | `zonal` (`topozone.pin\|prefer._zone.service.ns.svc.zone`), not with `noendpoints` | `parse.go`, `findServices` | same (NODATA for an empty zone, `prefer` falls back) |
 | EndpointSlices | ready condition only (nil = ready), all address types | same |
 | A, AAAA, SRV (named and unnamed ports), PTR (services, endpoints), ExternalName CNAME (+ upstream), headless + hostnames, `dns-version` TXT, NXDOMAIN vs NODATA, case preservation | handler, `plugin.A/SRV/...` | same (replayed cases) |
+| ExternalName targets that lead back to themselves (within a zone or across the plugin's zones) | `plugin.A/AAAA` | as in CoreDNS after v1.15.0: each target chased once, a target an outer lookup is chasing is skipped, 32 cross-zone lookups per query (see `etcd`), lookups nested at most 10 deep |
 | wildcard (`*`) queries | removed in CoreDNS 1.9: no special meaning | same |
 | SOA serials | `Modified` internal / external / multicluster, CoreDNS's change detection | same |
 | NS and glue: the DNS service found through the server's own addresses (`boundIPs`, `nsAddrs`), else `ns.dns.<zone>` | `ns.go`, `local.go` | same |
@@ -602,6 +607,7 @@ strings) are not repeated.
 | `coredns_kubernetes_rest_client_{request_duration_seconds,rate_limiter_duration_seconds,requests_total}` | client-go metrics hooks | same names, labels and buckets. CoreDNS's informers use streaming lists (WatchList), so its lists are watches and only counted; KernDNS lists with paged GETs, which are also timed |
 | `autopath @kubernetes` | `autopath.go` | same |
 | `k8s_external`: `apex`, `ttl`, `headless`, `fallthrough`, several zones, PTR of external IPs, AXFR (`Transferer`), own serial | `plugin/k8s_external` | same (replayed cases and transfers) |
+| `k8s_external` CNAME targets (external IPs that are names, headless endpoints) | `msg_to_dns.go` | as in CoreDNS after v1.15.0: a target listed several times is looked up once, a target equal to the query name not at all |
 | API client details: protobuf content type, CoreDNS user agent, klog adapter | client-go | not ported: JSON, kube-rs's user agent and KernDNS's own logging; not visible in DNS |
 
 ## Testing
