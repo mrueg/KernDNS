@@ -780,6 +780,11 @@
    "err": "template: answer:1:19: executing \"answer\" at \u003c3\u003e: can't use 3 to iterate over more than one variable"
   },
   {
+   "t": "{{ range 1000000000000 }}{{ if eq . 3 }}{{ break }}{{ end }}{{ . }}{{ end }}|{{ range $i := (parseInt \"18446744073709551615\" 10 64) }}{{ $i }}{{ break }}{{ end }}",
+   "tree": "{{range 1000000000000}}{{if eq . 3}}{{break}}{{end}}{{.}}{{end}}|{{range $i := (parseInt \"18446744073709551615\" 10 64)}}{{$i}}{{break}}{{end}}",
+   "out": "012|0"
+  },
+  {
    "t": "{{ range .Question.Qtype }}{{ . }}{{ printf \"%T\" . }}{{ end }}",
    "tree": "{{range .Question.Qtype}}{{.}}{{printf \"%T\" .}}{{end}}",
    "out": "0uint16"

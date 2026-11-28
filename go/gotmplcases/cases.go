@@ -179,6 +179,7 @@ var cases = []string{
 	"{{ range .Group }}{{ . }},{{ end }}",
 	"{{ range 3 }}{{ . }}{{ end }}|{{ range $i := 3 }}{{ $i }}{{ end }}|{{ range 0 }}x{{ else }}none{{ end }}|{{ range -2 }}x{{ end }}",
 	"{{ range $i, $j := 3 }}{{ end }}",
+	"{{ range 1000000000000 }}{{ if eq . 3 }}{{ break }}{{ end }}{{ . }}{{ end }}|{{ range $i := (parseInt \"18446744073709551615\" 10 64) }}{{ $i }}{{ break }}{{ end }}",
 	"{{ range .Question.Qtype }}{{ . }}{{ printf \"%T\" . }}{{ end }}",
 	"{{ range .Var.missing }}x{{ else }}empty{{ end }}",
 	"{{ range .Var.l }}{{ . }}{{ end }}",
