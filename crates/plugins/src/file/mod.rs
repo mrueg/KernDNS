@@ -389,4 +389,48 @@ mod tests {
             }
         }
     }
+
+    // zone_test.go: TestSRVCaseFolding (CoreDNS #8537, after v1.15.0):
+    // SRV owners are case-folded like other names, targets too
+    #[tokio::test]
+    async fn srv_case_folding() {
+        use crate::testutil::{query, serve};
+        const DB: &str = "home.arpa. 500 IN SOA ns1.home.arpa. root.home.arpa. 1 6048 4000 2419200 6048
+home.arpa. 500 IN NS  ns1.home.arpa.
+";
+        for (owner, qname) in [
+            (
+                r"Home\032Media._smb._tcp.home.arpa.",
+                r"home\ media._smb._tcp.home.arpa.",
+            ),
+            ("ÄPrinter._ipp._tcp.home.arpa.", r"\195\132printer._ipp._tcp.home.arpa."),
+            (
+                r"\195\132Printer._ipp._tcp.home.arpa.",
+                r"\195\132printer._ipp._tcp.home.arpa.",
+            ),
+        ] {
+            let origin = Name::from_ascii("home.arpa.").unwrap();
+            let text = format!("{DB}{owner} 5 IN SRV 0 0 445 sAmBa.hOmE.arpa.\n");
+            let data = zone::parse(&text, &origin, std::path::Path::new("stdin"), 0).unwrap();
+            let mut z = Zones::default();
+            z.z.insert("home.arpa.".into(), Arc::new(Zone::new(origin, PathBuf::new(), data)));
+            z.names.push("home.arpa.".into());
+            let f = File {
+                name: "file",
+                next: None,
+                zones: shared(z),
+                fall: Arc::default(),
+            };
+            let want = zonefile::parse_name(qname, &Name::root()).unwrap();
+            let mut req = query("x.home.arpa.", RecordType::SRV, "10.240.0.1:53");
+            req.msg.queries[0].set_name(want.clone());
+            let (res, w) = serve(&f, &req).await;
+            assert_eq!(res.unwrap(), ResponseCode::NoError, "{owner}");
+            let m = w.msg().unwrap();
+            assert_eq!(m.answers.len(), 1, "{owner}: {m:?}");
+            assert_eq!(m.answers[0].name.to_ascii(), want.to_ascii(), "{owner}");
+            assert_eq!(m.answers[0].data.to_string(), "0 0 445 samba.home.arpa.", "{owner}");
+            assert_eq!(m.authorities.len(), 1, "{owner}");
+        }
+    }
 }
