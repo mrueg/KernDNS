@@ -1,8 +1,9 @@
 //! UDP listeners bound to a wildcard address answer from the address each
 //! query was sent to and report it as the request's local address
 //! (`server_ip()`, `{server_ip}`, `{local}`), like CoreDNS #8644 (after
-//! v1.15.0). Linux only: elsewhere the kernel picks the source.
-#![cfg(target_os = "linux")]
+//! v1.15.0). Run on Linux and macOS (with `ifconfig lo0 alias 127.0.0.2`
+//! for the second address); `kerndns-core`'s pktinfo test covers Windows.
+#![cfg(any(target_os = "linux", target_vendor = "apple"))]
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -80,8 +81,20 @@ fn ipv6() -> bool {
     std::net::UdpSocket::bind("[::1]:0").is_ok()
 }
 
+/// Whether 127.0.0.2 is local (on Linux always, on macOS as an alias).
+fn lo2() -> bool {
+    let ok = std::net::UdpSocket::bind("127.0.0.2:0").is_ok();
+    if !ok {
+        eprintln!("skipped: 127.0.0.2 is not a local address");
+    }
+    ok
+}
+
 #[tokio::test]
 async fn wildcard4() {
+    if !lo2() {
+        return;
+    }
     // 127.0.0.2 is on lo but not the source the route to 127.0.0.1 picks
     for target in ["127.0.0.1", "127.0.0.2"] {
         let inst = start(&corefile("0.0.0.0", target, "")).await;
@@ -91,6 +104,9 @@ async fn wildcard4() {
 
 #[tokio::test]
 async fn wildcard4_multisocket() {
+    if !lo2() {
+        return;
+    }
     let inst = start(&corefile("0.0.0.0", "127.0.0.2", "multisocket 4")).await;
     check(&inst, "127.0.0.2").await;
 }
@@ -99,6 +115,9 @@ async fn wildcard4_multisocket() {
 async fn wildcard6_and_dual_stack() {
     if !ipv6() {
         eprintln!("skipped: no IPv6 loopback");
+        return;
+    }
+    if !lo2() {
         return;
     }
     for target in ["::1", "127.0.0.1", "127.0.0.2"] {
@@ -122,6 +141,9 @@ async fn bound_addresses() {
 /// from it.
 #[tokio::test]
 async fn wildcard_proxyproto() {
+    if !lo2() {
+        return;
+    }
     let inst = start(&corefile(
         "0.0.0.0",
         "127.0.0.2",
@@ -145,6 +167,9 @@ async fn wildcard_proxyproto() {
 /// `shed`'s per-socket writer sends from the destination too.
 #[tokio::test]
 async fn wildcard_shed() {
+    if !lo2() {
+        return;
+    }
     let inst = start(&corefile("0.0.0.0", "127.0.0.2", "shed")).await;
     check(&inst, "127.0.0.2").await;
 }

@@ -52,6 +52,27 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y dnsperf
       - run: cargo xtask bench --level 2 --plugin cache,file,rewrite,tsig --duration 1
 
+  udp-pktinfo:
+    # the destination address of UDP packets on wildcard listeners
+    # (kerndns_core::pktinfo) on the other systems CI has: the control
+    # messages differ per OS. The server doesn't build on Windows yet, so
+    # there only kerndns-core's tests run.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: A second loopback address
+        if: runner.os == 'macOS'
+        run: sudo ifconfig lo0 alias 127.0.0.2
+      - run: cargo test -p kerndns-core --lib
+      - run: cargo test -p kerndns-core --test pktinfo
+      - if: runner.os == 'macOS'
+        run: cargo test -p kerndns-server --test udp_destination
+
   image:
     # the drop-in CoreDNS replacement image, started the way kubeadm's
     # Deployment runs it; pushed to ghcr.io on pushes to main and v* tags
