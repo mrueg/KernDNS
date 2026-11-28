@@ -528,6 +528,8 @@
       "additional": null,
       "answer": [
        {
+        "name": "answer",
+        "text": "{{.Name}} 60 IN A 10.{{.Group.b}}.{{.Group.c}}.{{.Group.d}}",
         "type": "*template.Template"
        }
       ],
@@ -565,6 +567,8 @@
       "additional": null,
       "answer": [
        {
+        "name": "answer",
+        "text": "{{.Name}} 60 IN TXT \"{{index .Match 2}}\"",
         "type": "*template.Template"
        }
       ],
@@ -604,6 +608,8 @@
       "additional": null,
       "answer": [
        {
+        "name": "answer",
+        "text": "{{.Name}}",
         "type": "*template.Template"
        }
       ],
@@ -642,6 +648,8 @@
      "tmpl": {
       "additional": [
        {
+        "name": "answer",
+        "text": "{{.Name}}",
         "type": "*template.Template"
        }
       ],
@@ -683,6 +691,8 @@
       "answer": null,
       "authority": [
        {
+        "name": "answer",
+        "text": "{{.Name}}",
         "type": "*template.Template"
        }
       ],
@@ -721,6 +731,8 @@
       "additional": null,
       "answer": [
        {
+        "name": "answer",
+        "text": "{{.Name}} 60 IN A {{.Remote}}",
         "type": "*template.Template"
        }
       ],
@@ -760,6 +772,8 @@
       "additional": null,
       "answer": [
        {
+        "name": "answer",
+        "text": "{{.Name}} 60 IN A 10.{{.Group.b}}.{{.Group.c}}.{{.Group.d}}",
         "type": "*template.Template"
        }
       ],
@@ -799,6 +813,8 @@
       "additional": null,
       "answer": [
        {
+        "name": "answer",
+        "text": "{{.Name}} 60 IN A 10.{{parseInt .Group.b 16 8}}.{{parseInt .Group.c 16 8}}.{{parseInt .Group.d 16 8}}",
         "type": "*template.Template"
        }
       ],
@@ -838,6 +854,8 @@
       "additional": null,
       "answer": [
        {
+        "name": "answer",
+        "text": "{{.Name}} 60 IN TXT \"{{parseInt \"gg\" 16 8}}\"",
         "type": "*template.Template"
        }
       ],
@@ -876,11 +894,15 @@
      "tmpl": {
       "additional": [
        {
+        "name": "additional",
+        "text": "{{.Name}} 60 IN A 10.{{.Group.b}}.{{.Group.c}}.{{.Group.d}}",
         "type": "*template.Template"
        }
       ],
       "answer": [
        {
+        "name": "answer",
+        "text": "{{.Name}} 60 MX 10 {{.Name}}",
         "type": "*template.Template"
        }
       ],
@@ -919,16 +941,22 @@
      "tmpl": {
       "additional": [
        {
+        "name": "additional",
+        "text": "ns0.example. IN A 203.0.113.8",
         "type": "*template.Template"
        }
       ],
       "answer": [
        {
+        "name": "answer",
+        "text": "{{.Name}} 60 IN A 10.{{.Group.b}}.{{.Group.c}}.{{.Group.d}}",
         "type": "*template.Template"
        }
       ],
       "authority": [
        {
+        "name": "authority",
+        "text": "example. IN NS ns0.example.com.",
         "type": "*template.Template"
        }
       ],
@@ -967,6 +995,8 @@
       "additional": null,
       "answer": [
        {
+        "name": "answer",
+        "text": "invalid. 60 {{.Class}} SOA a.invalid. b.invalid. (1 60 60 60 60)",
         "type": "*template.Template"
        }
       ],
@@ -1006,6 +1036,8 @@
       "additional": null,
       "answer": [
        {
+        "name": "answer",
+        "text": "example.net 60 IN CNAME target.example.com",
         "type": "*template.Template"
        }
       ],
@@ -1048,16 +1080,22 @@
      "tmpl": {
       "additional": [
        {
+        "name": "additional",
+        "text": "{{.Meta \"bar\"}}.example. IN A 203.0.113.8",
         "type": "*template.Template"
        }
       ],
       "answer": [
        {
+        "name": "answer",
+        "text": "{{.Meta \"foo\"}}-{{.Name}} 60 IN A 10.{{.Group.b}}.{{.Group.c}}.{{.Group.d}}",
         "type": "*template.Template"
        }
       ],
       "authority": [
        {
+        "name": "authority",
+        "text": "example. IN NS {{.Meta \"bar\"}}.example.com.",
         "type": "*template.Template"
        }
       ],
@@ -1098,6 +1136,8 @@
       "additional": null,
       "answer": [
        {
+        "name": "answer",
+        "text": "{{.Meta \"foofoo\"}}{{.Name}} 60 IN A 10.{{.Group.b}}.{{.Group.c}}.{{.Group.d}}",
         "type": "*template.Template"
        }
       ],
@@ -1138,6 +1178,8 @@
       "answer": null,
       "authority": [
        {
+        "name": "authority",
+        "text": "invalid. 60 {{.Class}} SOA ns.invalid. hostmaster.invalid. (1 60 60 60 60)",
         "type": "*template.Template"
        }
       ],
