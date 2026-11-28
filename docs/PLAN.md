@@ -512,6 +512,7 @@ strings) are not repeated.
 | `file`, `auto`, `secondary` | SRV owner names kept their case (CoreDNS #7402, in 1.15.0) and SRV targets weren't lowercased; CoreDNS reverted that: SRV owners are case-folded like every other name (DNS-SD clients take the display name from the PTR data) and targets are lowercased like MX/CNAME targets | done, follows CoreDNS #8537 (after v1.15.0) |
 | `acl` | `block` and `filter` answered with an OPT record (DO set) carrying the EDE even when the query had no EDNS, which RFC 6891 forbids; now the OPT record and EDE are added only when the query has EDNS, with the query's DO bit. The plugin case replay sends `TestACLServeDNS`'s EDE rows with EDNS, as CoreDNS's fixed test does | done, follows CoreDNS #8749 (after v1.15.0) |
 | `erratic` | `truncate AMOUNT` tested `query & AMOUNT == 0` (a bitwise and), so `truncate 5` truncated 1 in 2 queries and `truncate 3` 1 in 4; now 1 in AMOUNT, like `drop` and `delay` | done, follows CoreDNS #8692 (after v1.15.0) |
+| `erratic` | a bare `drop` next to `delay` or `truncate` dropped nothing (the "no drop keyword" reset ignored it); now it keeps the default of 1 in 2 | done, follows CoreDNS #8748 (after v1.15.0) |
 
 ## Kubernetes plugin port (M2)
 

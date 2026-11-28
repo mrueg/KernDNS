@@ -200,13 +200,15 @@ fn parse(c: &mut Controller<'_>) -> Result<Erratic, SetupError> {
         while c.next_block() {
             match c.val() {
                 "drop" => {
+                    // a bare drop keeps the default of 2 next to delay or
+                    // truncate (CoreDNS #8748, after v1.15.0)
+                    drop = true;
                     let args = c.remaining_args();
                     if args.len() > 1 {
                         return Err(c.arg_err());
                     }
                     let Some(a) = args.first() else { continue };
                     e.drop = parse_amount(a).map_err(err)?;
-                    drop = true;
                 }
                 "delay" => {
                     let args = c.remaining_args();
@@ -304,6 +306,16 @@ mod tests {
             ("erratic {\n truncate 2\n delay 3 1ms\n\n}", 0, 3, 2),
             ("erratic {\n drop 3\n delay\n}", 3, 2, 0),
             ("erratic {\n drop 3\n truncate\n}", 3, 0, 2),
+            // CoreDNS #8748 (after v1.15.0)
+            ("erratic {\n drop\n}", 2, 0, 0),
+            ("erratic {\n drop\n delay 3 1ms\n}", 2, 3, 0),
+            ("erratic {\n delay 3 1ms\n drop\n}", 2, 3, 0),
+            ("erratic {\n drop\n truncate 3\n}", 2, 0, 3),
+            ("erratic {\n truncate 3\n drop\n}", 2, 0, 3),
+            ("erratic {\n drop\n delay 3 1ms\n truncate 3\n}", 2, 3, 3),
+            ("erratic {\n delay 3 1ms\n}", 0, 3, 0),
+            ("erratic {\n truncate 3\n}", 0, 0, 3),
+            ("erratic {\n drop 0\n delay 3 1ms\n}", 0, 3, 0),
         ];
         for (input, drop, delay, truncate) in oks {
             let e = parse_erratic(input).unwrap_or_else(|err| panic!("{input}: {err}"));
