@@ -9,6 +9,10 @@
 //! of its own so the other workers can share the load. Each request is
 //! parsed once and each response encoded once (re-encoded only if it has to
 //! be truncated).
+//!
+//! On a wildcard address each packet's destination is read with the packet
+//! ([`kerndns_core::pktinfo`]): it is the request's local address and the
+//! source of the reply.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -17,6 +21,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 
+use kerndns_core::pktinfo::{self, PacketInfo};
 use kerndns_core::proto::op::{Header, Message, MessageType, ResponseCode};
 use kerndns_core::proto::serialize::binary::{BinDecodable, BinDecoder};
 use kerndns_core::udpwrite::UdpDecorator;
@@ -75,18 +80,21 @@ pub fn serve(
             set.spawn(task);
             w
         });
+        // wildcard address: read each packet's destination
+        let dst_info = pktinfo::enable(&sock);
         set.spawn(async move {
             let mut buf = vec![0u8; 65535];
             // a packet already read while checking for a backlog
             let mut queued = None;
             loop {
-                let (n, src) = match queued.take() {
+                let (n, src, info) = match queued.take() {
                     Some(x) => x,
-                    None => match sock.recv_from(&mut buf).await {
+                    None => match recv(&sock, &mut buf, dst_info).await {
                         Ok(x) => x,
                         Err(_) => continue,
                     },
                 };
+                let local = info.map_or(local, |i| i.local(local.port()));
                 // PROXY protocol: the client is the header's source
                 let (packet, client, tlvs) = match &proxy {
                     None => (buf[..n].to_vec(), src, None),
@@ -111,16 +119,16 @@ pub fn serve(
                     let wires = handle(&d, &packet, client, local, Protocol::Udp, conn).await;
                     for wire in wires {
                         match &writer {
-                            Some(w) => w.write(wire, src),
+                            Some(w) => w.write(wire, src, info),
                             None => {
-                                let _ = sock2.send_to(&wire, src).await;
+                                let _ = pktinfo::send_to(&sock2, &wire, src, info).await;
                             }
                         }
                     }
                 });
                 // More packets waiting: give this one a task of its own so
                 // idle workers can take it. Otherwise answer it right here.
-                match sock.try_recv_from(&mut buf) {
+                match try_recv(&sock, &mut buf, dst_info) {
                     Ok(next) => {
                         queued = Some(next);
                         tokio::spawn(fut);
@@ -131,6 +139,32 @@ pub fn serve(
         });
     }
     set
+}
+
+/// Receive one packet, with its destination if `dst_info`.
+async fn recv(
+    sock: &UdpSocket,
+    buf: &mut [u8],
+    dst_info: bool,
+) -> std::io::Result<(usize, SocketAddr, Option<PacketInfo>)> {
+    if dst_info {
+        pktinfo::recv_from(sock, buf).await
+    } else {
+        sock.recv_from(buf).await.map(|(n, src)| (n, src, None))
+    }
+}
+
+/// [`recv`] without waiting.
+fn try_recv(
+    sock: &UdpSocket,
+    buf: &mut [u8],
+    dst_info: bool,
+) -> std::io::Result<(usize, SocketAddr, Option<PacketInfo>)> {
+    if dst_info {
+        pktinfo::try_recv_from(sock, buf)
+    } else {
+        sock.try_recv_from(buf).map(|(n, src)| (n, src, None))
+    }
 }
 
 /// Run one request's future on the receive loop and spawn it as a task of

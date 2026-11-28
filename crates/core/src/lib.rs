@@ -23,6 +23,7 @@ pub mod handler;
 pub mod log;
 pub mod metrics;
 pub mod order;
+pub mod pktinfo;
 pub mod plugin;
 pub mod protobuf;
 pub mod proxyproto;

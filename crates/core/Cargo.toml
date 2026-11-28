@@ -15,3 +15,6 @@ prometheus.workspace = true
 rustls.workspace = true
 rand.workspace = true
 ipnet.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true

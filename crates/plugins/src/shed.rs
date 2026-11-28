@@ -24,6 +24,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use kerndns_core::pktinfo::{self, PacketInfo};
 use kerndns_core::proto::op::ResponseCode;
 use kerndns_core::udpwrite::{UdpDecorator, UdpWriter, WriterTask};
 use kerndns_core::{
@@ -98,15 +99,15 @@ impl<T> RespStack<T> {
 
 /// One UDP socket's state: its stack and drop counters (`socketState`).
 struct SocketState {
-    stack: RespStack<(Vec<u8>, SocketAddr)>,
+    stack: RespStack<(Vec<u8>, SocketAddr, Option<PacketInfo>)>,
     dropped_response: Counter,
     dropped_query: Counter,
 }
 
 impl UdpWriter for SocketState {
     /// "Written" means queued for the socket's writer task.
-    fn write(&self, data: Vec<u8>, dst: SocketAddr) {
-        if self.stack.push((data, dst)) {
+    fn write(&self, data: Vec<u8>, dst: SocketAddr, src: Option<PacketInfo>) {
+        if self.stack.push((data, dst, src)) {
             self.dropped_response.inc();
         }
     }
@@ -125,8 +126,8 @@ impl UdpWriter for SocketState {
 async fn writer_loop(st: Arc<SocketState>, sock: Arc<UdpSocket>) {
     loop {
         st.stack.wait_nonempty().await;
-        if let Some((data, dst)) = st.stack.pop()
-            && let Err(e) = sock.send_to(&data, dst).await
+        if let Some((data, dst, src)) = st.stack.pop()
+            && let Err(e) = pktinfo::send_to(&sock, &data, dst, src).await
         {
             st.dropped_response.inc();
             kerndns_core::debug!(plugin = NAME, "Deferred response write failed: {e}");
@@ -305,7 +306,7 @@ mod tests {
         let server = "dns://shed-test-decorator:53";
         let (w, task) = Decorator.decorate(server, sock);
         let h = tokio::spawn(task);
-        w.write(b"hello".to_vec(), client.local_addr().unwrap());
+        w.write(b"hello".to_vec(), client.local_addr().unwrap(), None);
         let mut buf = [0u8; 16];
         let n = tokio::time::timeout(std::time::Duration::from_secs(5), client.recv(&mut buf))
             .await
@@ -323,7 +324,7 @@ mod tests {
         let st = state("dns://shed-test-evict:53", 2);
         let dst: SocketAddr = "127.0.0.1:9".parse().unwrap();
         for _ in 0..3 {
-            st.write(vec![0], dst);
+            st.write(vec![0], dst, None);
         }
         assert_eq!(st.dropped_response.get(), 1.0);
     }
@@ -353,7 +354,7 @@ mod tests {
     #[tokio::test]
     async fn tcp_passes_through() {
         let st = state("dns://shed-test-tcp:53", 1);
-        st.write(vec![0], "127.0.0.1:9".parse().unwrap());
+        st.write(vec![0], "127.0.0.1:9".parse().unwrap(), None);
         assert!(st.full());
         let (_, w) = serve(&handler(), &udp_request(Some(st.clone()), Protocol::Tcp)).await;
         assert!(w.written());
@@ -369,7 +370,7 @@ mod tests {
         assert_eq!(rc.unwrap(), ResponseCode::NoError);
         assert!(w.written(), "not full: passes through");
 
-        st.write(vec![0], "127.0.0.1:9".parse().unwrap());
+        st.write(vec![0], "127.0.0.1:9".parse().unwrap(), None);
         let mut w = CaptureWriter::new();
         let mut ctx = Context::new(".", "dns://:53");
         let rc = handler().serve_dns(&mut ctx, &mut w, &req).await;
