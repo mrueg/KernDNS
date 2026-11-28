@@ -406,6 +406,14 @@ fn setup_resolvconf() {
     assert_eq!(addrs, ["10.10.255.252:53", "10.10.255.253:53"]);
 }
 
+/// The proxy names keep the address text, like `parse.HostPortOrFile`.
+#[test]
+fn proxy_names_keep_the_text() {
+    let g = parse("grpc . 0388:d254::0001 [2001:DB8::1]:8053").unwrap();
+    let addrs: Vec<_> = g.proxies.iter().map(|p| p.addr.as_str()).collect();
+    assert_eq!(addrs, ["[0388:d254::0001]:53", "[2001:DB8::1]:8053"]);
+}
+
 // TestSetupFallthrough
 #[test]
 fn setup_fallthrough() {

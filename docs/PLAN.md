@@ -533,6 +533,7 @@ strings) are not repeated.
 | `dynupdate` | the ZONE argument isn't normalized like `plugin.Host` (reverse CIDRs, `dns://`, ports) | not done: zones are given as names in practice |
 | `loadbalance` | `prefer` inside a `weighted` block is accepted; CoreDNS rejects it | not done: harmless |
 | `grpc` | an upstream with a scheme other than `dns://`/`unix://` is a setup error (see above) | not done, deliberate |
+| `forward`, `grpc` | upstream names (`Proxy.Addr()`: the `to` label of the proxy metrics, `forward/upstream` metadata) keep the address text as written, as `parse.HostPortOrFile` does: `0388:d254::0001` is `[0388:d254::0001]:53`, also for resolv.conf entries (whose `%zone` is dropped). KernDNS printed the parsed address (`[388:d254::1]:53`) | done |
 | `erratic` | readiness is per plugin name, not per server block | not done: only visible with `erratic` in several blocks |
 | `header` | several `header` blocks in one server block: only the first block with rules was applied, the others were accepted and ignored; now their rules are combined in order (a later rule for the same flag wins) | done, follows CoreDNS #8746 (after v1.15.0) |
 | `file`, `auto`, `secondary` | AXFR/IXFR of an expired zone (a secondary whose primaries stopped answering past the SOA expire) still sent the stale records; now the source reports not authoritative, so `transfer` tries the next source or answers NOTAUTH | done, follows CoreDNS #8776 (after v1.15.0) |

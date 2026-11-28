@@ -33,6 +33,7 @@ use kerndns_core::{
 use rustls_pki_types::ServerName;
 
 use crate::forward::policy::{self, Picker, Policy};
+use crate::forward::resolve::join_host_port;
 use client::{Code, DnsServiceClient, H2Client, RpcError, Target, Tls};
 
 /// Overall time budget for one query (CoreDNS `defaultTimeout`).
@@ -278,6 +279,13 @@ fn parse_stanza(c: &mut Controller<'_>) -> Result<GrpcCore, SetupError> {
 
 /// `parse.HostPortOrFile`: each upstream as its metric label and dial
 /// target. Addresses without a port get 53, like CoreDNS.
+/// The proxy names (`proxy.addr`) setup gives the upstreams `TO...`; for
+/// tests.
+#[doc(hidden)]
+pub fn upstream_names(to: &[String]) -> Result<Vec<String>, String> {
+    host_port_or_file(to).map(|v| v.into_iter().map(|(name, _)| name).collect())
+}
+
 fn host_port_or_file(to: &[String]) -> Result<Vec<(String, Target)>, String> {
     let mut out = Vec::new();
     for h in to {
@@ -300,14 +308,14 @@ fn host_port_or_file(to: &[String]) -> Result<Vec<(String, Target)>, String> {
                 ));
             }
         }
+        // the address text is kept as written, like CoreDNS
         if let Ok(sa) = host.parse::<SocketAddr>() {
-            out.push((sa.to_string(), Target::Tcp(sa)));
+            out.push((host.to_string(), Target::Tcp(sa)));
             continue;
         }
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         if let Ok(ip) = bare.parse::<IpAddr>() {
-            let sa = SocketAddr::new(ip, 53);
-            out.push((sa.to_string(), Target::Tcp(sa)));
+            out.push((join_host_port(bare, "53"), Target::Tcp(SocketAddr::new(ip, 53))));
             continue;
         }
         match try_file(bare) {
@@ -338,8 +346,7 @@ fn try_file(path: &str) -> Result<Vec<(String, Target)>, String> {
         {
             let ns = ns.split('%').next().unwrap_or(ns);
             if let Ok(ip) = ns.parse::<IpAddr>() {
-                let sa = SocketAddr::new(ip, 53);
-                out.push((sa.to_string(), Target::Tcp(sa)));
+                out.push((join_host_port(ns, "53"), Target::Tcp(SocketAddr::new(ip, 53))));
             }
         }
     }

@@ -131,6 +131,8 @@ struct To {
     server_name: Option<String>,
     /// The upstream as CoreDNS prints it in errors (`tls://1.2.3.4:853`).
     host: String,
+    /// The address as written, without transport: the proxy's name.
+    name: String,
 }
 
 /// The upstreams of `TO...`, like `parseStanza`: no paths in `https://`
@@ -167,10 +169,19 @@ fn parse_tos(to: &[String], lookup: &dyn Fn(&str) -> Result<Vec<String>, String>
             transport,
             addr,
             server_name,
+            name: h.to_string(),
             host,
         });
     }
     Ok((out, entries.len()))
+}
+
+/// The proxy names (`Proxy.Addr()`) setup gives the upstreams `TO...`,
+/// host names resolved with the system resolver; for tests.
+#[doc(hidden)]
+pub fn upstream_names(to: &[String]) -> Result<Vec<String>, String> {
+    let lookup = |h: &str| resolve::lookup_host(h, &[]);
+    parse_tos(to, &lookup).map(|(v, _)| v.into_iter().map(|t| t.name).collect())
 }
 
 impl PluginFactory for Setup {
@@ -503,6 +514,7 @@ fn parse_stanza(c: &mut Controller<'_>) -> Result<ForwardCore, SetupError> {
             _ => Transport::Dns,
         };
         let mut p = Proxy::new(t.addr, transport);
+        p.name = t.name;
         p.expire = expire;
         p.max_age = max_age;
         p.max_idle_conns = max_idle_conns;
@@ -890,6 +902,19 @@ mod tests {
         assert_eq!(
             p(&["unix:///run/dns.sock"]).unwrap_err(),
             "'unix' is not supported as a destination protocol in forward: unix:///run/dns.sock"
+        );
+    }
+
+    /// The proxy names keep the address text (TestSetup's
+    /// `[0388:d254::0001]:53`), only the transport and %servername go.
+    #[test]
+    fn proxy_names_keep_the_text() {
+        let names = |s: &[&str]| upstream_names(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>()).unwrap();
+        assert_eq!(names(&["0388:d254::0001"]), ["[0388:d254::0001]:53"]);
+        assert_eq!(names(&["[0388:D254::0001]:1053"]), ["[0388:D254::0001]:1053"]);
+        assert_eq!(
+            names(&["tls://[2001:DB8::0001%dot.example]:853", "dns://127.0.0.1"]),
+            ["[2001:DB8::0001]:853", "127.0.0.1:53"]
         );
     }
 
