@@ -242,6 +242,8 @@ fn main() -> ExitCode {
 }
 
 async fn run(flags: Flags, corefile: String, path: String, port: String, registry: kerndns_core::Registry) -> ExitCode {
+    // like caddy.TrapSignals, before anything starts
+    let mut sig = Signals::new(flags.pidfile.clone());
     let opts = Options { dns_port: port };
     let plan = match kerndns_server::load(&corefile, &path, &registry, &opts) {
         Ok(p) => p,
@@ -253,7 +255,13 @@ async fn run(flags: Flags, corefile: String, path: String, port: String, registr
     // the hash of what this instance parsed, not of a second read of its
     // imports (CoreDNS #8642, after v1.15.0)
     let hash = blocks_hash(&plan.blocks, &path);
-    let mut inst = match Instance::start_plan(plan).await {
+    // a signal to stop while starting (e.g. kubernetes waiting for its
+    // API) exits right away: there is no instance to shut down yet
+    let started = tokio::select! {
+        r = Instance::start_plan(plan) => r,
+        stop = sig.stop() => sig.exit_while_starting(stop),
+    };
+    let mut inst = match started {
         Ok(i) => i,
         Err(e) => {
             eprintln!("{e}");
@@ -310,7 +318,14 @@ async fn run(flags: Flags, corefile: String, path: String, port: String, registr
     });
 
     let report = flags.report_listeners;
-    serve_until_shutdown(&mut inst, hash, &path, &opts, &registry, control, report).await;
+    let stop = serve_until_shutdown(&mut inst, &mut sig, hash, &path, &opts, &registry, control, report).await;
+    if stop == Stop::Quit {
+        // only caddy's OnProcessExit, no shutdown callbacks
+        sig.process_exit();
+        std::process::exit(0);
+    }
+    // signals while the servers shut down: a second SIGINT force quits
+    tokio::spawn(sig.while_stopping(stop));
     // caddy's ShutdownEvent comes before the shutdown callbacks
     inst.emit(kerndns_core::Event::Shutdown).await;
     inst.stop().await;
@@ -486,21 +501,144 @@ fn go_json_string(out: &mut String, s: &str) {
     out.push('"');
 }
 
-/// Serve until SIGTERM/SIGINT, reloading on SIGUSR1 and, with the `reload`
-/// plugin, when the Corefile's content changes.
+/// The signals caddy traps (`TrapSignals`, `sigtrap.go` and
+/// `sigtrap_posix.go`): SIGTERM and SIGINT shut down, SIGQUIT quits at
+/// once, SIGUSR1 reloads, SIGHUP is ignored. SIGUSR2 upgrades the binary
+/// in caddy, which KernDNS doesn't do; it is logged and otherwise ignored
+/// rather than killing the process.
+struct Signals {
+    term: tokio::signal::unix::Signal,
+    int: tokio::signal::unix::Signal,
+    quit: tokio::signal::unix::Signal,
+    hup: tokio::signal::unix::Signal,
+    usr1: tokio::signal::unix::Signal,
+    usr2: tokio::signal::unix::Signal,
+    pidfile: Option<String>,
+}
+
+/// What stopped the server.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Term,
+    Int,
+    Quit,
+}
+
+impl Signals {
+    fn new(pidfile: Option<String>) -> Self {
+        use tokio::signal::unix::{SignalKind, signal};
+        let on = |k: SignalKind| signal(k).expect("signal handler");
+        Self {
+            term: on(SignalKind::terminate()),
+            int: on(SignalKind::interrupt()),
+            quit: on(SignalKind::quit()),
+            hup: on(SignalKind::hangup()),
+            usr1: on(SignalKind::user_defined1()),
+            usr2: on(SignalKind::user_defined2()),
+            pidfile,
+        }
+    }
+
+    /// caddy's `OnProcessExit`: remove the pidfile.
+    fn process_exit(&self) {
+        if let Some(p) = &self.pidfile {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// The next signal that stops the process, logged as caddy does, or
+    /// `None` for SIGUSR1 if `reload` is set; SIGHUP and SIGUSR2 are dealt
+    /// with on the way.
+    async fn next(&mut self, reload: bool) -> Option<Stop> {
+        loop {
+            tokio::select! {
+                _ = self.term.recv() => {
+                    kerndns_core::info!("SIGTERM: Shutting down servers then terminating");
+                    return Some(Stop::Term);
+                }
+                _ = self.int.recv() => {
+                    kerndns_core::info!("SIGINT: Shutting down");
+                    // caddy runs OnProcessExit before the shutdown callbacks on SIGINT
+                    self.process_exit();
+                    return Some(Stop::Int);
+                }
+                _ = self.quit.recv() => {
+                    kerndns_core::info!("SIGQUIT: Quitting process immediately");
+                    return Some(Stop::Quit);
+                }
+                _ = self.usr1.recv(), if reload => return None,
+                _ = self.hup.recv() => {}
+                _ = self.usr2.recv() => {
+                    kerndns_core::info!("SIGUSR2: Upgrading");
+                    kerndns_core::error!("SIGUSR2: upgrading: not supported by KernDNS");
+                }
+            }
+        }
+    }
+
+    /// The next signal that stops the process, while it starts.
+    async fn stop(&mut self) -> Stop {
+        loop {
+            if let Some(stop) = self.next(false).await {
+                return stop;
+            }
+        }
+    }
+
+    /// A stop signal arrived before the servers started: no shutdown
+    /// callbacks to run, so caddy exits with status 0.
+    fn exit_while_starting(&self, _: Stop) -> ! {
+        self.process_exit();
+        std::process::exit(0)
+    }
+
+    /// Handle signals while the servers shut down after SIGTERM or
+    /// SIGINT: SIGQUIT exits at once, a second SIGINT force quits (status
+    /// 2), others are logged as caddy does but don't hurry the shutdown.
+    async fn while_stopping(mut self, stop: Stop) {
+        let mut ints = u32::from(stop == Stop::Int);
+        loop {
+            tokio::select! {
+                _ = self.int.recv() => {
+                    if ints > 0 {
+                        kerndns_core::info!("SIGINT: Force quit");
+                        self.process_exit();
+                        std::process::exit(2);
+                    }
+                    ints += 1;
+                    kerndns_core::info!("SIGINT: Shutting down");
+                    self.process_exit();
+                }
+                _ = self.term.recv() => {
+                    kerndns_core::info!("SIGTERM: Shutting down servers then terminating");
+                }
+                _ = self.quit.recv() => {
+                    kerndns_core::info!("SIGQUIT: Quitting process immediately");
+                    self.process_exit();
+                    std::process::exit(0);
+                }
+                // registered, so ignored rather than fatal
+                _ = self.hup.recv() => {}
+                _ = self.usr1.recv() => {}
+                _ = self.usr2.recv() => {}
+            }
+        }
+    }
+}
+
+/// Serve until a signal stops the process, reloading on SIGUSR1 and, with
+/// the `reload` plugin, when the Corefile's content changes.
+#[allow(clippy::too_many_arguments)]
 async fn serve_until_shutdown(
     inst: &mut Instance,
+    sig: &mut Signals,
     mut hash: Option<String>,
     path: &str,
     opts: &Options,
     registry: &kerndns_core::Registry,
     mut control: Option<tokio::sync::mpsc::UnboundedReceiver<Result<Option<String>, String>>>,
     report: bool,
-) {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
-    let mut int = signal(SignalKind::interrupt()).expect("SIGINT handler");
-    let mut usr1 = signal(SignalKind::user_defined1()).expect("SIGUSR1 handler");
+) -> Stop {
     let reloadable = path != "stdin";
     if kerndns_core::reload::interval().is_some()
         && let Some(h) = &hash
@@ -523,18 +661,13 @@ async fn serve_until_shutdown(
             }
         };
         let force = tokio::select! {
-            _ = term.recv() => {
-                kerndns_core::info!("SIGTERM: Shutting down servers then terminating");
-                return;
-            }
-            _ = int.recv() => {
-                kerndns_core::info!("SIGINT: Shutting down servers then terminating");
-                return;
-            }
-            _ = usr1.recv() => {
-                kerndns_core::info!("SIGUSR1: Reloading");
-                true
-            }
+            stop = sig.next(true) => match stop {
+                Some(stop) => return stop,
+                None => {
+                    kerndns_core::info!("SIGUSR1: Reloading");
+                    true
+                }
+            },
             _ = tick => false,
             frame = next_control => {
                 match frame {
