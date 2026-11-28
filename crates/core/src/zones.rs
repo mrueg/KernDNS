@@ -128,7 +128,14 @@ pub fn extract_address_from_reverse(name: &str) -> Option<std::net::IpAddr> {
     }
     if let Some(rest) = name.strip_suffix(".ip6.arpa.") {
         let nibbles: Vec<&str> = rest.split('.').collect();
-        if nibbles.len() != 32 || nibbles.iter().any(|n| n.len() != 1) {
+        // one hex digit per label: from_str_radix alone would take a
+        // leading '+' (CoreDNS #8712, after v1.15.0, rejects malformed
+        // ip6.arpa names)
+        if nibbles.len() != 32
+            || nibbles
+                .iter()
+                .any(|n| n.len() != 1 || !n.as_bytes()[0].is_ascii_hexdigit())
+        {
             return None;
         }
         let hex: String = nibbles.iter().rev().copied().collect();
@@ -154,5 +161,10 @@ mod reverse_tests {
         let v6 = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa.";
         assert_eq!(extract_address_from_reverse(v6).unwrap().to_string(), "2001:db8::1");
         assert!(extract_address_from_reverse("example.org.").is_none());
+        // a '+' nibble: u128::from_str_radix would read it as a sign
+        let plus = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.+.ip6.arpa.";
+        assert!(extract_address_from_reverse(plus).is_none());
+        let bad = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.g.ip6.arpa.";
+        assert!(extract_address_from_reverse(bad).is_none());
     }
 }
