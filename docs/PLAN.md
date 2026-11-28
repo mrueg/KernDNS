@@ -56,6 +56,12 @@ bench/            benchmark scenarios, runner, report                  (M1+)
 - Every response is scrubbed: EDNS is echoed (`SizeAndDo`) and the message is
   truncated to the client's buffer with TC set (`Truncate`).
 - Panics in a chain are recovered (SERVFAIL) unless `debug` is on.
+- Internal lookups (`upstream`: `file`, `template`, `etcd`, `kubernetes`,
+  `k8s_external`, ... resolving a CNAME target through the server) nest at
+  most 10 deep per client query; a deeper lookup fails. The depth is kept
+  apart from the loop count `file` and `rewrite` keep. This follows
+  CoreDNS after v1.15.0: two zones whose CNAMEs point at each other
+  recursed until the stack overflowed and the process aborted.
 
 ## Go bridge (M3)
 
@@ -474,6 +480,7 @@ strings) are not repeated.
 | `errors` | `consolidate DURATION REGEXP [LEVEL] [show_first]`, pending summaries printed on reload; `invalid log file` and `Unknown field` errors | done (KernDNS also prints pending summaries on SIGTERM, which CoreDNS drops) |
 | `errors` | `stacktrace` prints a stack trace with recovered panics | not done: accepted, KernDNS logs the panic without a trace |
 | `template` | `var NAME EXPRESSION` (`.Var`) and `expr EXPRESSION` with expr-lang's typing (`'x' + 1` is a setup error), `group()`, reserved names; evaluation errors are SERVFAIL | done, with KernDNS's expr evaluator (`crates/plugins/src/expr.rs`), which covers the README's expressions and most of the language: literals, operators with expr-lang's precedences, `?:`, `??`, indexing, the string, number and list builtins and the predicates `all`/`any`/`none`/`one`/`filter`/`map`/`count` with `#`. Not covered (setup error): maps, member access, slices, ranges, pipes, `let`, `if`, date/JSON/base64 builtins |
+| `template`, `file`, `upstream` in general | a CNAME cycle across zones (two `template` zones pointing at each other) recursed through the server until the stack overflowed | done: internal lookups nest at most 10 deep, as in CoreDNS after v1.15.0 (see Server semantics); `template` answers with the CNAMEs it has |
 | `template` | template execution errors were logged with a `plugin/template:` prefix | done (logged as CoreDNS does) |
 | `template` | Go `text/template` features beyond the supported subset (`{{ $x := ... }}`, `range`, `with`, `define`, other `.Message` fields) | not done: setup error, see `template/gotmpl.rs` |
 | `view` | expressions: the same evaluator as `template`, so `view` gains `?:`, `??`, predicates and builtins | done |
