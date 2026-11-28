@@ -10,3 +10,4 @@ kerndns-core.workspace = true
 kerndns-corefile.workspace = true
 tokio.workspace = true
 libloading = "0.9"
+serde_json = "1"

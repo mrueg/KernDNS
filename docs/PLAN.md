@@ -88,6 +88,13 @@ void  rust_call_next(uint64_t token, uint64_t next_token, const uint8_t* msg, si
 void  rust_done(uint64_t token, int rcode, const char* err);
 // Rust -> Go
 void  kb_next_done(uint64_t next_token, int rcode, const uint8_t* written, size_t len);
+// optional, added within version 2 (older bridges and hosts skip them)
+void  kb_init2(lookup_fn, meta_fn);         // registers the two callbacks below
+void  rust_lookup(uint64_t token, uint64_t lookup_token, const uint8_t* msg, size_t len);
+void  rust_meta(uint64_t token, const char* json);             // metadata Go set
+void  kb_next_done_meta(uint64_t next_token, ..., const char* meta_json);
+int   kb_provides_metadata(long h);
+char* kb_metadata(long h, const uint8_t* msg, size_t len, ...); // JSON
 ```
 
 **Go side:** for each directive, build a throwaway `caddy.Controller` from the
@@ -97,6 +104,32 @@ to `dnsserver.Config`, run its `OnStartup` hooks and wrap it around a
 `rust_call_next` and parks its goroutine on a channel until `kb_next_done`
 arrives, so an OS thread is never blocked inside a callback. A `bridgeWriter`
 implements `dns.ResponseWriter` through `rust_write`.
+
+**Upstream lookups:** CoreDNS's `upstream.Lookup` takes the
+`*dnsserver.Server` from the request context and calls its `ServeDNS`.
+The bridge puts a real one there (`dnsserver.NewServer`, one per
+listener address, no fork of CoreDNS) whose only zone, `.`, runs
+`rustLookup`: it hands the question to Rust (`rust_lookup`, answered
+with `kb_next_done` like a call to next) and parks like `rustNext`. Rust
+resolves it with `kerndns_core::upstream::lookup` on the Go plugin's
+`Context`, through the server block that received the request, as a
+Rust plugin's lookup would: one level deeper (at most 10, see Server
+semantics), with the request's CNAME chase. A lookup that reaches a Go
+plugin again (etcd → upstream → etcd) is a new bridged request on a new
+goroutine; in `-bridge.sync` mode it nests on the same thread. Either
+way no thread waits on another, and a loop ends at the depth limit
+(the Go plugin gets a SERVFAIL answer, as Rust callers get an error).
+
+**Metadata:** the request carries the block's metadata into Go (none,
+so `SetValueFunc` is a no-op, when the block has no `metadata` plugin).
+Before each write, call to next and result, the bridge evaluates the
+Go context's metadata and sends what changed (`rust_meta`); Rust
+plugins after the Go plugin, and those before it that read metadata
+when the response is written (`log`), see it. Values Rust plugins set
+while running next come back with `kb_next_done_meta`. A Go plugin that
+is a `metadata.Provider` (`kubernetes`) is collected with the Rust
+providers when the block's `metadata` plugin runs (`kb_metadata`, on
+the calling thread). Values cross as strings, evaluated when they cross.
 
 **Rust side:** `GoPlugin` implements `Handler`: it calls `kb_serve`, answers
 `rust_call_next` by running the rest of the chain on tokio, and resolves when
@@ -108,7 +141,8 @@ implements `dns.ResponseWriter` through `rust_write`.
   its transferers, `alternate` + `forward`, `autopath` + the plugin it
   names (`kubernetes`, `erratic`). These are marked in the order file and
   enforced when the config loads.
-- Metadata crosses the boundary as a string map.
+- Metadata crosses the boundary as a string map, evaluated when it
+  crosses (CoreDNS evaluates it when read).
 - A Go panic is recovered in every exported function and turned into
   SERVFAIL. An optional later out-of-process mode (gRPC over a unix socket)
   gives full crash isolation.
@@ -155,10 +189,21 @@ execution order at the same place (interface version 2, `kb_directives`).
 - Third-party plugins outside plugin.cfg work too: the bridge exports
   CoreDNS's directive order (`kb_directives`), and KernDNS places each
   unknown directive after its predecessor there (`order::add_directives`).
-- Not yet: Go metadata flowing back to Rust; a Go plugin's `upstream`
-  lookups resolving through the Rust server (out-of-zone CNAME, SRV and MX
-  targets lose their addresses, the 188 differences of `etcd-difftest
-  --bridge`); and the out-of-process mode (M5).
+- A Go plugin's `upstream` lookups resolve through the Rust server, with
+  the nesting limit and CNAME chase of the request (see "Upstream
+  lookups" above): `cargo xtask etcd-difftest --bridge` (Go `etcd`
+  inside KernDNS against CoreDNS, in CI) went from 188 differences
+  (out-of-zone CNAME, SRV and MX targets without addresses) to none.
+  Metadata Go plugins set (while serving or as a `metadata.Provider`)
+  reaches Rust plugins, and Rust's set during a call to next reaches Go.
+  `crates/server/tests/bridge.rs` and `bridge_sync.rs` cover both with a
+  test plugin (`go/bridge/testplugins/golookup`): an out-of-zone target
+  answered by a Rust zone, metadata both ways, and lookup loops within
+  Go and across both languages stopped by the depth limit.
+- Not yet: Go `siit` marks its own lookups with an unexported context
+  key that can't cross to Rust (`Context::synthesis`), so translation
+  plugins under a bridged `siit`'s lookups don't know they are nested
+  (the depth limit still bounds them); and the out-of-process mode (M5).
 
 **Choosing per directive:** Rust port if one exists, else the bridge if it
 provides the plugin, else an error saying how to build the bridge with it.
@@ -307,9 +352,8 @@ answers each record once (a subset of v1.15.0's answer, same rcode,
 flags and other sections), as CoreDNS master does (run against master,
 these queries match KernDNS except for the TXT strings of exactly 255
 bytes, which master no longer follows with an empty string). With `--bridge` (Go `etcd` inside
-KernDNS) it finds the bridge's one gap: Go's `upstream` can't resolve
-through the Rust server, so out-of-zone CNAME and SRV/MX targets lose
-their addresses. Differences from CoreDNS:
+KernDNS, its out-of-zone lookups resolved through the Rust server) there
+are no differences either, without the allowed subsets. Differences from CoreDNS:
 
 - The etcd v3 client is KernDNS's own (KV.Range, Lease.LeaseTimeToLive,
   Auth.Authenticate over gRPC on hyper's HTTP/2 client, protobuf by hand)

@@ -36,6 +36,7 @@ import (
 	"github.com/coredns/coredns/plugin/metadata"
 	clog "github.com/coredns/coredns/plugin/pkg/log"
 	"github.com/coredns/coredns/plugin/ready"
+	"github.com/coredns/coredns/request"
 	"github.com/miekg/dns"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -58,12 +59,26 @@ var (
 	nextToken atomic.Uint64
 )
 
+// tokenKey holds the request's *call in the context.
 type tokenKey struct{}
+
+// call is one request served for the host.
+type call struct {
+	token uint64
+	// ctx holds the request's metadata (nil without the host's metadata
+	// plugin, so SetValueFunc is a no-op as in CoreDNS).
+	ctx context.Context
+	mu  sync.Mutex
+	// sent is the metadata the host has: what it passed in and what
+	// flushMeta sent back since.
+	sent map[string]string
+}
 
 type nextResult struct {
 	rcode int
 	msgs  [][]byte
 	err   string
+	meta  map[string]string
 }
 
 func cstr(s string) *C.char { return C.CString(s) }
@@ -82,6 +97,21 @@ func kb_version() C.int { return 2 }
 func kb_init(w C.kb_write_fn, n C.kb_next_fn, d C.kb_done_fn) {
 	C.kb_set_callbacks(w, n, d)
 }
+
+// kb_init2 registers the callbacks added after interface version 2: a Go
+// plugin's upstream lookups, which resolve through the host's server, and
+// the metadata Go plugins set. Optional: with an older host, lookups find
+// no server (as before) and metadata stays on the Go side.
+//
+//export kb_init2
+func kb_init2(l C.kb_lookup_fn, m C.kb_meta_fn) {
+	C.kb_set_callbacks2(l, m)
+	hasLookup.Store(l != nil)
+	hasMeta.Store(m != nil)
+}
+
+// Whether the host registered the lookup and metadata callbacks (kb_init2).
+var hasLookup, hasMeta atomic.Bool
 
 // kb_log_format switches the bridge's CoreDNS logging to format ("text"
 // or "json", from KernDNS's -log-format), so Go plugins log like the
@@ -241,6 +271,61 @@ func kb_ready(h C.longlong) C.int {
 	return 1
 }
 
+// kb_provides_metadata: 1 if the plugin is a metadata.Provider, whose
+// values the host's metadata plugin collects before the chain runs
+// (kb_metadata). Optional, like kb_metadata.
+//
+//export kb_provides_metadata
+func kb_provides_metadata(h C.longlong) C.int {
+	in := get(h)
+	if in == nil {
+		return 0
+	}
+	if _, ok := in.handler.(metadata.Provider); ok {
+		return 1
+	}
+	return 0
+}
+
+// kb_metadata runs the plugin's metadata.Provider for a request on the
+// calling thread and returns the values it set (a JSON object of
+// strings), or NULL.
+//
+//export kb_metadata
+func kb_metadata(h C.longlong, msg *C.uint8_t, n C.size_t, remote, local, proto, server *C.char) (out *C.char) {
+	in := get(h)
+	if in == nil {
+		return nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			clog.Errorf("plugin/%s: metadata panicked: %v", in.name, r)
+			out = nil
+		}
+	}()
+	p, ok := in.handler.(metadata.Provider)
+	if !ok {
+		return nil
+	}
+	m := new(dns.Msg)
+	if err := m.Unpack(C.GoBytes(unsafe.Pointer(msg), C.int(n))); err != nil {
+		return nil
+	}
+	ps := C.GoString(proto)
+	ctx := context.WithValue(context.Background(), dnsserver.Key{}, lookupServer(C.GoString(server)))
+	ctx = metadata.ContextWithMetadata(ctx)
+	w := &bridgeWriter{call: &call{}, remote: addr(C.GoString(remote), ps), local: addr(C.GoString(local), ps)}
+	ctx = p.Metadata(ctx, request.Request{W: w, Req: m})
+	vals := map[string]string{}
+	for k, f := range metadata.ValueFuncs(ctx) {
+		if f != nil {
+			vals[k] = f()
+		}
+	}
+	b, _ := json.Marshal(vals)
+	return cstr(string(b))
+}
+
 // kb_gather_metrics encodes the Go registry for a scrape with the given
 // Accept header (text or delimited protobuf, so the host can append it to
 // its own output), without the go_ and process_ families the host already
@@ -303,7 +388,12 @@ func kb_serve_sync(h C.longlong, token C.uint64_t, msg *C.uint8_t, n C.size_t, r
 	serve(in, uint64(token), buf, C.GoString(remote), C.GoString(local), C.GoString(proto), C.GoString(server), C.GoString(metaJSON))
 }
 
-func done(token uint64, rcode int, err error) {
+func done(c *call, rcode int, err error) {
+	c.flushMeta()
+	doneToken(c.token, rcode, err)
+}
+
+func doneToken(token uint64, rcode int, err error) {
 	msg := ""
 	if err != nil {
 		msg = err.Error()
@@ -313,40 +403,175 @@ func done(token uint64, rcode int, err error) {
 	C.free(unsafe.Pointer(c))
 }
 
+// serve runs one request. metaJSON is the host's metadata, or "" when
+// the host's server block doesn't run the metadata plugin.
 func serve(in *instance, token uint64, buf []byte, remote, local, proto, server, metaJSON string) {
+	c := &call{token: token}
 	defer func() {
 		if r := recover(); r != nil {
-			done(token, dns.RcodeServerFailure, fmt.Errorf("panic in Go plugin: %v", r))
+			doneToken(token, dns.RcodeServerFailure, fmt.Errorf("panic in Go plugin: %v", r))
 		}
 	}()
 	if in == nil {
-		done(token, dns.RcodeServerFailure, errors.New("unknown bridge handle"))
+		doneToken(token, dns.RcodeServerFailure, errors.New("unknown bridge handle"))
 		return
 	}
 	m := new(dns.Msg)
 	if err := m.Unpack(buf); err != nil {
-		done(token, dns.RcodeFormatError, err)
+		doneToken(token, dns.RcodeFormatError, err)
 		return
 	}
-	ctx := context.WithValue(context.Background(), tokenKey{}, token)
-	ctx = context.WithValue(ctx, dnsserver.Key{}, &dnsserver.Server{Addr: server})
-	ctx = metadata.ContextWithMetadata(ctx)
-	var meta map[string]string
-	if metaJSON != "{}" {
-		_ = json.Unmarshal([]byte(metaJSON), &meta)
+	ctx := context.WithValue(context.Background(), tokenKey{}, c)
+	ctx = context.WithValue(ctx, dnsserver.Key{}, lookupServer(server))
+	if metaJSON != "" {
+		ctx = metadata.ContextWithMetadata(ctx)
+		c.ctx = ctx
+		if metaJSON != "{}" {
+			_ = json.Unmarshal([]byte(metaJSON), &c.sent)
+		}
+		for k, v := range c.sent {
+			metadata.SetValueFunc(ctx, k, func() string { return v })
+		}
 	}
-	for k, v := range meta {
-		v := v
-		metadata.SetValueFunc(ctx, k, func() string { return v })
-	}
-	w := &bridgeWriter{token: token, remote: addr(remote, proto), local: addr(local, proto)}
+	w := &bridgeWriter{call: c, remote: addr(remote, proto), local: addr(local, proto)}
 	rcode, err := in.handler.ServeDNS(ctx, w, m)
-	done(token, rcode, err)
+	done(c, rcode, err)
+}
+
+// flushMeta sends the host the metadata Go plugins set or changed since
+// it last heard, before control passes to it (a write, a call to next,
+// the result), so Rust plugins see it like CoreDNS plugins would. The
+// values are evaluated now; the host keeps strings.
+func (c *call) flushMeta() {
+	if c.ctx == nil || !hasMeta.Load() {
+		return
+	}
+	funcs := metadata.ValueFuncs(c.ctx)
+	if len(funcs) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var changed map[string]string
+	for k, f := range funcs {
+		if f == nil {
+			continue
+		}
+		v := f()
+		if old, ok := c.sent[k]; ok && old == v {
+			continue
+		}
+		if changed == nil {
+			changed = map[string]string{}
+		}
+		if c.sent == nil {
+			c.sent = map[string]string{}
+		}
+		changed[k] = v
+		c.sent[k] = v
+	}
+	if changed == nil {
+		return
+	}
+	b, _ := json.Marshal(changed)
+	js := cstr(string(b))
+	C.kb_call_meta(C.uint64_t(c.token), js)
+	C.free(unsafe.Pointer(js))
+}
+
+// takeMeta adds metadata the host set (while running next) to the
+// request's, as fixed values.
+func (c *call) takeMeta(meta map[string]string) {
+	if c.ctx == nil || len(meta) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, v := range meta {
+		if old, ok := c.sent[k]; ok && old == v {
+			continue
+		}
+		if c.sent == nil {
+			c.sent = map[string]string{}
+		}
+		c.sent[k] = v
+		metadata.SetValueFunc(c.ctx, k, func() string { return v })
+	}
+}
+
+// lookupServers holds one dnsserver.Server per listener address for
+// upstream.Lookup, which finds the server in the context and calls its
+// ServeDNS. Its only zone, ".", runs rustLookup: the lookup goes to the
+// host's server that received the request.
+var lookupServers sync.Map // string -> *dnsserver.Server
+
+func lookupServer(addr string) *dnsserver.Server {
+	if !hasLookup.Load() {
+		return &dnsserver.Server{Addr: addr}
+	}
+	if s, ok := lookupServers.Load(addr); ok {
+		return s.(*dnsserver.Server)
+	}
+	cfg := &dnsserver.Config{
+		Zone:   ".",
+		Plugin: []plugin.Plugin{func(plugin.Handler) plugin.Handler { return rustLookup{} }},
+	}
+	// NewServer clears debug logging unless a config enables it
+	debug := clog.D.Value()
+	s, err := dnsserver.NewServer(addr, []*dnsserver.Config{cfg})
+	if debug {
+		clog.D.Set()
+	}
+	if err != nil {
+		return &dnsserver.Server{Addr: addr}
+	}
+	v, _ := lookupServers.LoadOrStore(addr, s)
+	return v.(*dnsserver.Server)
+}
+
+// rustLookup is the plugin chain of a lookup server: it hands the lookup
+// to the host, which resolves it through the server that received the
+// request (with its nesting limits), and writes what came back.
+type rustLookup struct{}
+
+func (rustLookup) Name() string { return "kerndns" }
+
+func (rustLookup) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
+	c, ok := ctx.Value(tokenKey{}).(*call)
+	if !ok {
+		return dns.RcodeServerFailure, errors.New("no request to look up for")
+	}
+	b, err := r.Pack()
+	if err != nil {
+		return dns.RcodeServerFailure, err
+	}
+	lt := nextToken.Add(1)
+	ch := make(chan nextResult, 1)
+	waits.Store(lt, ch)
+	p, n := bytesPtr(b)
+	C.kb_call_lookup(C.uint64_t(c.token), C.uint64_t(lt), p, n)
+	res := <-ch
+	for _, raw := range res.msgs {
+		m := new(dns.Msg)
+		if err := m.Unpack(raw); err != nil {
+			return dns.RcodeServerFailure, err
+		}
+		if err := w.WriteMsg(m); err != nil {
+			return dns.RcodeServerFailure, err
+		}
+	}
+	if len(res.msgs) > 0 {
+		return dns.RcodeSuccess, nil
+	}
+	if res.err != "" {
+		return res.rcode, errors.New(res.err)
+	}
+	return res.rcode, nil
 }
 
 // bridgeWriter hands written responses to Rust.
 type bridgeWriter struct {
-	token         uint64
+	call          *call
 	remote, local net.Addr
 }
 
@@ -357,8 +582,9 @@ func (w *bridgeWriter) TsigStatus() error    { return nil }
 func (w *bridgeWriter) TsigTimersOnly(bool)  {}
 func (w *bridgeWriter) Hijack()              {}
 func (w *bridgeWriter) Write(b []byte) (int, error) {
+	w.call.flushMeta()
 	p, n := bytesPtr(b)
-	C.kb_call_write(C.uint64_t(w.token), p, n)
+	C.kb_call_write(C.uint64_t(w.call.token), p, n)
 	return len(b), nil
 }
 
@@ -378,7 +604,10 @@ type rustNext struct{}
 func (rustNext) Name() string { return "kerndns" }
 
 func (rustNext) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) (int, error) {
-	token, _ := ctx.Value(tokenKey{}).(uint64)
+	c, ok := ctx.Value(tokenKey{}).(*call)
+	if !ok {
+		return dns.RcodeServerFailure, errors.New("no request to call next for")
+	}
 	b, err := r.Pack()
 	if err != nil {
 		return dns.RcodeServerFailure, err
@@ -386,9 +615,11 @@ func (rustNext) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 	nt := nextToken.Add(1)
 	ch := make(chan nextResult, 1)
 	waits.Store(nt, ch)
+	c.flushMeta()
 	p, n := bytesPtr(b)
-	C.kb_call_next(C.uint64_t(token), C.uint64_t(nt), p, n)
+	C.kb_call_next(C.uint64_t(c.token), C.uint64_t(nt), p, n)
 	res := <-ch
+	c.takeMeta(res.meta)
 	for _, raw := range res.msgs {
 		m := new(dns.Msg)
 		if err := m.Unpack(raw); err != nil {
@@ -409,6 +640,26 @@ func (rustNext) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) 
 //
 //export kb_next_done
 func kb_next_done(token C.uint64_t, rcode C.int, data *C.uint8_t, n C.size_t, errText *C.char) {
+	nextDone(token, rcode, data, n, errText, nil)
+}
+
+// kb_next_done_meta is kb_next_done that also passes the host's metadata
+// after its chain ran (a JSON object of strings), so Go plugins see what
+// later Rust plugins set. It answers kb_call_lookup too (metaJSON is then
+// ignored). Optional: older hosts call kb_next_done.
+//
+//export kb_next_done_meta
+func kb_next_done_meta(token C.uint64_t, rcode C.int, data *C.uint8_t, n C.size_t, errText, metaJSON *C.char) {
+	var meta map[string]string
+	if metaJSON != nil {
+		if s := C.GoString(metaJSON); s != "" && s != "{}" {
+			_ = json.Unmarshal([]byte(s), &meta)
+		}
+	}
+	nextDone(token, rcode, data, n, errText, meta)
+}
+
+func nextDone(token C.uint64_t, rcode C.int, data *C.uint8_t, n C.size_t, errText *C.char, meta map[string]string) {
 	v, ok := waits.LoadAndDelete(uint64(token))
 	if !ok {
 		return
@@ -423,5 +674,5 @@ func kb_next_done(token C.uint64_t, rcode C.int, data *C.uint8_t, n C.size_t, er
 		msgs = append(msgs, buf[2:2+l])
 		buf = buf[2+l:]
 	}
-	v.(chan nextResult) <- nextResult{rcode: int(rcode), msgs: msgs, err: C.GoString(errText)}
+	v.(chan nextResult) <- nextResult{rcode: int(rcode), msgs: msgs, err: C.GoString(errText), meta: meta}
 }
