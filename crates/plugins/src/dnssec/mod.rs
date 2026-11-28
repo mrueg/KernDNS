@@ -7,6 +7,8 @@
 //! RRset (so `cache`, which runs before `dnssec`, stores signed answers and
 //! a changed RRset gets a new signature).
 
+#[cfg(feature = "aws")]
+pub mod aws;
 pub mod key;
 
 use std::hash::{Hash, Hasher};
@@ -567,8 +569,8 @@ pub fn read_key(base: &std::path::Path) -> Result<Key, String> {
     parse_key_file(std::path::Path::new(&public), std::path::Path::new(&private))
 }
 
-/// `keyParse`: `key file KEY...` (`key aws_secretsmanager` is not
-/// supported).
+/// `keyParse`: `key file KEY...` and `key aws_secretsmanager SECRET...`
+/// (with the `aws` feature).
 fn key_parse(c: &mut Controller<'_>) -> Result<Vec<Key>, SetupError> {
     let mut keys = Vec::new();
     if !c.next_arg() {
@@ -587,12 +589,19 @@ fn key_parse(c: &mut Controller<'_>) -> Result<Vec<Key>, SetupError> {
             }
         }
         "aws_secretsmanager" => {
-            if c.remaining_args().is_empty() {
+            let ks = c.remaining_args();
+            if ks.is_empty() {
                 return Err(c.arg_err());
             }
+            #[cfg(feature = "aws")]
+            for k in ks {
+                let key = aws::parse_key_from_aws_secrets_manager(&k).map_err(|e| SetupError::new("dnssec", e))?;
+                keys.push(key);
+            }
+            #[cfg(not(feature = "aws"))]
             return Err(SetupError::new(
                 "dnssec",
-                "key aws_secretsmanager is not supported by KernDNS; use key file",
+                "key aws_secretsmanager is not supported by this build of KernDNS (built without the aws feature); use key file",
             ));
         }
         _ => {}

@@ -280,6 +280,10 @@ default, or `json`: one JSON record per line, as in CoreDNS), `-pidfile`,
 `-plugins`, `-quiet` and `-version`. With no Corefile, KernDNS serves `.:53` with
 `whoami` and `log`, like CoreDNS.
 
+`dnssec { key aws_secretsmanager SECRET }` reads keys with the AWS SDK
+(cargo feature `aws`, on by default, as in the container image);
+`cargo build --release --no-default-features` leaves the SDK out.
+
 ### Go plugins
 
 Plugins without a Rust port can run as CoreDNS's own Go code, compiled

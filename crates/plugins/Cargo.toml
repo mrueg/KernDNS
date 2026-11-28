@@ -49,6 +49,16 @@ socket2.workspace = true
 serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 x509-parser = "0.18"
 bcrypt = { version = "0.19", default-features = false, features = ["std"] }
+# dnssec's `key aws_secretsmanager` (feature `aws`): the AWS SDK with its
+# default credential chain, on hyper-rustls with ring (no aws-lc-rs)
+aws-config = { version = "1.8", optional = true, default-features = false, features = ["rt-tokio", "credentials-process", "sso"] }
+aws-sdk-secretsmanager = { version = "1", optional = true, default-features = false, features = ["rt-tokio"] }
+aws-smithy-http-client = { version = "1", optional = true, default-features = false, features = ["rustls-ring"] }
+
+[features]
+default = []
+# `dnssec { key aws_secretsmanager SECRET... }`; the kerndns binary turns it on
+aws = ["dep:aws-config", "dep:aws-sdk-secretsmanager", "dep:aws-smithy-http-client"]
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }

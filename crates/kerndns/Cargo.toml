@@ -9,6 +9,12 @@ license.workspace = true
 name = "kerndns"
 path = "src/main.rs"
 
+[features]
+default = ["aws"]
+# dnssec's `key aws_secretsmanager` (the AWS SDK), on by default so the
+# image is a drop-in for CoreDNS's; --no-default-features leaves it out
+aws = ["kerndns-plugins/aws"]
+
 [dependencies]
 kerndns-core.workspace = true
 kerndns-server.workspace = true
@@ -20,3 +26,4 @@ sha2.workspace = true
 
 [dev-dependencies]
 serde_json = "1"
+data-encoding.workspace = true

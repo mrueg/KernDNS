@@ -875,7 +875,8 @@ fn setup_dnssec() {
         capacity: DEFAULT_CAP,
         err,
     };
-    let tests = [
+    #[allow(unused_mut)]
+    let mut tests = vec![
         ok("dnssec", &[], false, DEFAULT_CAP),
         ok("dnssec example.org", &["example.org."], false, DEFAULT_CAP),
         ok("dnssec 10.0.0.0/8", &["10.in-addr.arpa."], false, DEFAULT_CAP),
@@ -915,11 +916,14 @@ fn setup_dnssec() {
         ),
         fail("dnssec cluster.local {\n cache_capacity x\n}", "invalid syntax"),
         fail("dnssec cluster.local {\n foo\n}", "unknown property 'foo'"),
-        fail(
-            "dnssec cluster.local {\n key aws_secretsmanager secret\n}",
-            "not supported",
-        ),
+        fail("dnssec cluster.local {\n key aws_secretsmanager\n}", "argument count"),
     ];
+    // with the aws feature, the secret is fetched (see aws_secretsmanager_*)
+    #[cfg(not(feature = "aws"))]
+    tests.push(fail(
+        "dnssec cluster.local {\n key aws_secretsmanager secret\n}",
+        "not supported",
+    ));
     for (i, tc) in tests.iter().enumerate() {
         let root = dir.0.clone();
         let res = with_controller("dnssec", tc.input, |c| {
@@ -1360,4 +1364,170 @@ async fn no_do_bit_passes_through() {
     // outside the zones: untouched
     let (_, w) = serve(&d, &query("a.example.org.", RecordType::A, true)).await;
     assert_eq!(w.msgs[0].answers.len(), 1);
+}
+
+// key aws_secretsmanager, against a local Secrets Manager endpoint.
+
+#[cfg(feature = "aws")]
+mod aws_secretsmanager {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    use aws_config::Region;
+    use aws_sdk_secretsmanager::config::Credentials;
+
+    use super::*;
+
+    /// A request the mock got: its headers (names lowercased) and body.
+    struct Seen {
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    /// Answer every request with `status` and `body` (awsJson1_1), one per
+    /// connection; return the address and the requests seen.
+    fn mock(status: u16, body: String) -> (String, Arc<Mutex<Vec<Seen>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", l.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+        let s2 = seen.clone();
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(mut conn) = conn else { return };
+                let mut r = BufReader::new(conn.try_clone().unwrap());
+                let mut headers = Vec::new();
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                loop {
+                    line.clear();
+                    r.read_line(&mut line).unwrap();
+                    let l = line.trim_end();
+                    if l.is_empty() {
+                        break;
+                    }
+                    let (k, v) = l.split_once(':').unwrap();
+                    headers.push((k.to_ascii_lowercase(), v.trim().to_string()));
+                }
+                let len: usize = headers
+                    .iter()
+                    .find(|(k, _)| k == "content-length")
+                    .map_or(0, |(_, v)| v.parse().unwrap());
+                let mut b = vec![0; len];
+                r.read_exact(&mut b).unwrap();
+                s2.lock().unwrap().push(Seen {
+                    headers,
+                    body: String::from_utf8(b).unwrap(),
+                });
+                let reason = if status == 200 { "OK" } else { "Bad Request" };
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/x-amz-json-1.1\r\nx-amzn-RequestId: req-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (addr, seen)
+    }
+
+    fn loader(endpoint: &str) -> aws_config::ConfigLoader {
+        super::aws::default_loader()
+            .endpoint_url(endpoint)
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("AKIDTEST", "secret", None, None, "test"))
+    }
+
+    fn secret_response(secret: &serde_json::Value) -> String {
+        serde_json::json!({
+            "ARN": "arn:aws:secretsmanager:us-east-1:123456789012:secret:dnssec-key-AbCdEf",
+            "Name": "dnssec-key",
+            "VersionId": "v1",
+            "SecretString": secret.to_string(),
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn signs_with_the_key_from_the_secret() {
+        let (addr, seen) = mock(
+            200,
+            secret_response(&serde_json::json!({"key": PUB_KEY1, "private": PRIV_KEY1})),
+        );
+        let k = super::aws::parse_key_with(loader(&addr), "dnssec-key").unwrap();
+        let want = key_from(PUB_KEY1, PRIV_KEY1);
+        assert_eq!(k.tag, want.tag);
+        assert_eq!(k.record, want.record);
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let h = |n: &str| seen[0].headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
+        assert_eq!(h("x-amz-target"), Some("secretsmanager.GetSecretValue"));
+        assert!(
+            h("authorization").unwrap().contains("Credential=AKIDTEST/"),
+            "{:?}",
+            h("authorization")
+        );
+        let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+        assert_eq!(body["SecretId"], "dnssec-key");
+
+        let d = new_dnssec_keys(&["example.org."], vec![k.clone()]);
+        let mut m = msg(
+            Some(("a.example.org.", RecordType::A)),
+            ResponseCode::NoError,
+            &["a.example.org.\t300\tIN\tA\t192.0.2.1"],
+            &[],
+            &[],
+        );
+        sign(&d, &mut m, "example.org.");
+        assert_eq!(verify_all(&m, &[k]), 1);
+    }
+
+    #[test]
+    fn service_error_is_worded_like_go() {
+        let (addr, _) = mock(
+            400,
+            r#"{"__type":"ResourceNotFoundException","Message":"Secrets Manager can't find the specified secret."}"#
+                .to_string(),
+        );
+        let e = super::aws::parse_key_with(loader(&addr), "nothere").unwrap_err();
+        assert_eq!(
+            e,
+            "operation error Secrets Manager: GetSecretValue, https response error StatusCode: 400, RequestID: req-1, ResourceNotFoundException: Secrets Manager can't find the specified secret."
+        );
+    }
+
+    #[test]
+    fn secret_contents() {
+        use super::aws::key_from_secret;
+        let ok = |s: &serde_json::Value| key_from_secret(&s.to_string()).map(|k| k.tag);
+        let want = key_from(PUB_KEY1, PRIV_KEY1).tag;
+        // Go's encoding/json matches field names case-insensitively
+        assert_eq!(
+            ok(&serde_json::json!({"Key": PUB_KEY1, "PRIVATE": PRIV_KEY1})),
+            Ok(want)
+        );
+        // RSASHA1, as in setup_test.go
+        assert!(ok(&serde_json::json!({"key": RSASHA1_PUB, "private": RSASHA1_PRIV})).is_ok());
+        for (secret, err) in [
+            ("", "unexpected end of JSON input"),
+            (
+                "\"x\"",
+                "json: cannot unmarshal string into Go value of type dnssec.SecretKeyData",
+            ),
+            (
+                r#"{"key": 1}"#,
+                "json: cannot unmarshal number into Go struct field SecretKeyData.key of type string",
+            ),
+            ("{}", "invalid public key format"),
+            ("null", "invalid public key format"),
+            (
+                r#"{"key": "example.org. IN A 192.0.2.1", "private": ""}"#,
+                "invalid public key format",
+            ),
+        ] {
+            assert_eq!(key_from_secret(secret).map(|k| k.tag), Err(err.to_string()), "{secret}");
+        }
+        let e = key_from_secret(&serde_json::json!({"key": PUB_KEY1, "private": PRIV_KEY}).to_string()).unwrap_err();
+        assert!(e.contains("bad private key"), "{e}");
+    }
 }
