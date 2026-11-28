@@ -425,9 +425,14 @@ CoreDNS's lazily evaluated metadata does.
 
 `dnssec` and `sign` sign with ring, the crypto library hickory-proto
 (`dnssec-ring`) and rustls already use: ECDSA P-256/P-384, Ed25519 and
-RSASHA256/RSASHA512 (2048 to 8192 bits). ring signs neither RSASHA1 nor
-shorter RSA keys, so such keys are refused at startup with an error instead
-of answering unsigned, and `key aws_secretsmanager` is not supported. RRSIGs
+RSASHA256/RSASHA512 (2048 to 8192 bits). The RSA keys ring refuses
+(RSASHA1 and RSASHA1-NSEC3-SHA1, keys from 1024 to 2047 bits, exponents
+below 65537) sign with RustCrypto's `rsa` 0.10 (PKCS#1 v1.5 with
+crypto-bigint's constant-time arithmetic and blinding, which fixed the
+Marvin timing side channel, RUSTSEC-2023-0071); PKCS#1 v1.5 is
+deterministic, and the unit tests check the signatures byte for byte
+against miekg/dns's (`go/signref`). Keys under 1024 bits, which Go
+refuses to sign with, are refused at startup. RRSIGs
 are made with hickory's canonical encoding (`TBS`) and checked in the unit
 tests with hickory's verifier for every algorithm; `sign`'s output passes
 `ldns-verify-zone`, and `cargo xtask difftest --dnssec` serves every `file`
@@ -544,7 +549,7 @@ strings) are not repeated.
 | `view` | expressions: the same evaluator as `template`, so `view` gains `?:`, `??`, predicates and builtins | done |
 | `tls` | `keylog FILE` (NSS key log format, mode 0600, appended) | done |
 | `tls` | `client_auth request` and `require` accept a client certificate without verifying it (Go's `RequestClientCert`, `RequireAnyClientCert`); KernDNS verified it against the CA | done |
-| `dnssec`, `sign` | RSASHA1 (algorithms 5, 7) and RSA keys under 2048 bits | not done: ring can't sign them; RFC 8624 forbids signing with RSASHA1. KernDNS refuses such keys at startup |
+| `dnssec`, `sign` | RSASHA1 (algorithms 5, 7) and RSA keys under 2048 bits | done: ring can't sign them, so they sign with RustCrypto's `rsa` (0.10, constant-time, blinded); the signatures are byte-identical to Go's (checked against `go/signref`). Like CoreDNS, no warning for RSASHA1 although RFC 8624 deprecates signing with it. Keys under 1024 bits, which Go 1.24 and later read but refuse to sign with (so CoreDNS answers unsigned), are refused at startup with Go's error |
 | `dnssec` | `key aws_secretsmanager` | not done: it needs the AWS SDK (a large dependency tree for one option). Run `dnssec` in Go with `-bridge.prefer dnssec` instead |
 | `health` | `lameduck` also slept on every reload; CoreDNS only on the final shutdown | done (`Controller::on_final_shutdown`) |
 | `health` | the self-probe every second, `coredns_health_request_duration_seconds` and `coredns_health_request_failures_total` | done |
@@ -882,9 +887,6 @@ Open:
 - The nightly level 3 report, and the CI regression gate (see
   Benchmarks), which need a dedicated machine.
 - The optional out-of-process bridge, and the bridge gaps listed under M3.
-- Features the plugin table tests show as missing:
-  RSASHA1 keys in `dnssec` (which ring can't sign; see the parity table
-  of the other plugins).
 
 ## Risks
 

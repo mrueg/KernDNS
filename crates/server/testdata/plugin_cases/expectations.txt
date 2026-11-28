@@ -211,10 +211,6 @@ skip cache TestCacheSeparatesQuestionClasses/classes an empty list of Go dns.Cla
 skip tsig TestParseKeyFileErrors/tests contents of key files for the Go key file parser (the test writes them to temp files)
 
 # rows (generated from the failures, grouped by cause)
-xfail dnssec TestSetupDnssec/tests#4 RSASHA1 keys can't sign with ring; KernDNS refuses them at startup (docs/PLAN.md)
-xfail dnssec TestSetupDnssec/tests#5 RSASHA1 keys can't sign with ring; KernDNS refuses them at startup (docs/PLAN.md)
-xfail dnssec TestSetupDnssec/tests#6 RSASHA1 keys can't sign with ring; KernDNS refuses them at startup (docs/PLAN.md)
-xfail dnssec TestSetupDnssec/tests#10 RSASHA1 keys can't sign with ring; KernDNS refuses them at startup (docs/PLAN.md)
 skip sign TestParse/tests#0 needs the key and zone files in the Go package's testdata directory
 skip sign TestParse/tests#1 needs the key and zone files in the Go package's testdata directory
 skip tls TestTLS/tests#6 the keylog path is a t.TempDir() of the Go run that made the fixture; keylog is covered by the tls unit tests

@@ -78,7 +78,7 @@ extractable* are listed in the fixture with the reason. Totals from
 | `chaos` | 6 | 6 | 0 | 0 | 0 | `chaos_test.go`, `setup_test.go` | - |
 | `debug` | 2 | 2 | 0 | 0 | 0 | `debug_test.go` | - |
 | `dns64` | 31 | 31 | 0 | 0 | 0 | `dns64_test.go`, `setup_test.go` | - |
-| `dnssec` | 28 | 24 | 4 | 0 | 0 | `handler_test.go`, `setup_test.go` | - |
+| `dnssec` | 28 | 28 | 0 | 0 | 0 | `handler_test.go`, `setup_test.go` | - |
 | `dnstap` | 4 | 0 | 0 | 4 | 1 | - | `io_test.go`, `listener_test.go`, `setup_test.go` |
 | `dynupdate` | 42 | 0 | 0 | 42 | 0 | - | `dynupdate_test.go`, `store_test.go` |
 | `erratic` | 18 | 18 | 0 | 0 | 0 | `erratic_test.go`, `setup_test.go` | - |
@@ -120,7 +120,7 @@ extractable* are listed in the fixture with the reason. Totals from
 | `tsig` | 38 | 0 | 0 | 38 | 1 | - | `setup_test.go`, `tsig_test.go` |
 | `view` | 11 | 7 | 0 | 4 | 0 | `setup_test.go` | `view_test.go` |
 | `whoami` | 4 | 4 | 0 | 0 | 0 | `whoami_test.go` | - |
-| **total** | **1962** | **1365** | **4** | **593** | **13** | | |
+| **total** | **1962** | **1369** | **0** | **593** | **13** | | |
 
 `etcd` and `kubernetes` are covered elsewhere (the etcd port, and
 `cargo xtask k8s-cases`). `bind`, `cancel` and `reload` have no table
@@ -143,7 +143,7 @@ fakes; see the kubernetes crate), `deprecated`, `import`.
   test server's address or another local value can't be evaluated outside
   the test; the fixture lists them with the compiler's message.
 - **Features KernDNS doesn't have yet** are `xfail` rows, each with the
-  missing feature: RSASHA1 signing keys.
+  missing feature (none at the moment).
 - **Files from the Go package directory.** Go tests open files relative
   to their working directory, the package directory. The `tls`
   certificates are read with that directory as `root`, the `geoip`

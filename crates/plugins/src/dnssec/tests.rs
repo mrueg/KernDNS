@@ -34,10 +34,8 @@ Publish: 20160423211746
 Activate: 20160423211746
 ";
 
-// setup_test.go uses a 1024-bit RSASHA1 key for cluster.local. ring signs
-// neither RSASHA1 nor keys under 2048 bits, so these setup tests use a
-// 2048-bit RSASHA256 key (made with ldns-keygen); the original key is
-// checked to be rejected below.
+// A 2048-bit RSASHA256 key for cluster.local (made with ldns-keygen), which
+// ring signs with.
 const CLUSTER_PUB: &str = "; This is a zone-signing key, keyid 65355, for cluster.local.
 cluster.local.\tIN\tDNSKEY\t256 3 8 AwEAAbH+wGuQf1EbwPU8uTJmVOLGfPkPeiNGFRczzJoINvClwB8Nnf+qFfMdYu8ORk1qaSJmg/v4o4sCYDWd9WKdFzg/2qdMPhe0ma/Nu/C1NJTmluZLVXXbEH3bWMFdc4ZD7UfGSZDCYysaV3efvkHCdQm1brTAUJ5ATyRaAeVzLNzrf03M7X1sTHOezvkI92v+VXqze7jMVgwQe+hUV+xBUpx3JHKa8s0RzOXI5F5/vGlWyXpwY6ujXIKzJDVoUKXeGuU2trVVdrHJMhTCzPnMZ5/t7NqLiSu8fhOyDQ/JVN6JAvE7k73SHGJM9To6nkPng/iNZetKIe1Vclw44LhTKZc= ;{id = 65355 (zsk), size = 2048b}
 ";
@@ -53,7 +51,8 @@ Exponent2: wQIxKiutwAowElLv6w/7kA2B8KIDCDLM0jrsioo9LGlZEcpUzBdjQ6Icz5fvg7lQpt3Xu
 Coefficient: wZlJV3f7vlfmYNXa6aDhP2Tv+28zU33nchxNk4RTTXavSHyfXoNYVN9WJ9767pMJJHvYFILZs636qiRl4OnoyutLtNhgu5oynuRFOw2zaJpDYMzHoyjVeaeXOkljuRt99qs+esfyCjPHagcn8hEAWicB8nAKw3CaKwhf9OSq07I=
 ";
 
-// The original setup_test.go key: RSASHA1, 1024 bits.
+// The setup_test.go key: RSASHA1, 1024 bits, which RustCrypto's rsa signs
+// with.
 const RSASHA1_PUB: &str = "cluster.local. IN DNSKEY 256 3 5 AwEAAcFpDv+Cb23kFJowu+VU++b2N1uEHi6Ll9H0BzLasFOdJjEEclCO q/KlD4682vOMXxJNN8ZwOyiCa7Y0TEYqSwWvhHyn3bHCwuy4I6fss4Wd 7Y9dU+6QTgJ8LimGG40Iizjc9zqoU8Q+q81vIukpYWOHioHoY7hsWBvS RSlzDJk3";
 const RSASHA1_PRIV: &str = "Private-key-format: v1.3
 Algorithm: 5 (RSASHA1)
@@ -656,6 +655,8 @@ fn every_algorithm_verifies() {
         (P384_PUB, P384_PRIV),
         (ED25519_PUB, ED25519_PRIV),
         (RSASHA512_PUB, RSASHA512_PRIV),
+        (RSASHA256_1024_PUB, RSASHA256_1024_PRIV),
+        (RSASHA512_1024_PUB, RSASHA512_1024_PRIV),
         (PUB_KEY1, PRIV_KEY1),
     ] {
         let k = key_from(public, private);
@@ -695,11 +696,113 @@ fn every_algorithm_verifies() {
     assert_eq!(verify_all(&m, &[k]), 1);
 }
 
+// RSA keys ring refuses, made with `go run ./go/signref gen ALG 1024
+// example.org` (test keys only).
+const RSASHA256_1024_PUB: &str = "example.org.\t3600\tIN\tDNSKEY\t256 3 8 AwEAAbezbrDk4PYsZJjO0qGvuJ1u3z2hLjYjQ27TTm2Wrw+rg+efzHNCslajonxYxyB/Jc57OSWOEm6oAPnhyNv59SNsI15f8Q0xfO7VY4HB604SfbHGxGhiG54CrachIHmDrvJgtrx8bDFRyOG1+QEWniEkKxZoNZc8xF3HAc6GIcmZ";
+const RSASHA256_1024_PRIV: &str = "Private-key-format: v1.3
+Algorithm: 8 (RSASHA256)
+Modulus: t7NusOTg9ixkmM7Soa+4nW7fPaEuNiNDbtNObZavD6uD55/Mc0KyVqOifFjHIH8lzns5JY4SbqgA+eHI2/n1I2wjXl/xDTF87tVjgcHrThJ9scbEaGIbngKtpyEgeYOu8mC2vHxsMVHI4bX5ARaeISQrFmg1lzzEXccBzoYhyZk=
+PublicExponent: AQAB
+PrivateExponent: P/Alnk9Dl5tS9jbCbEFnnfA5pk9D8NbsQRYuDYmta+RUOFnPxOxZeztgMiyKPl7S71/HP7GH69jw4gh6q0oATpjN5j2dUQS3bZkmEjMe5kQqHRdUHq+naXWICjMRlp44zozQvHKo1tydcQYpfP9FP8Fa9qmI3eRotNsEob7p2iM=
+Prime1: xRR5ci0IDP8FiOlFjq13W3Faw2y9NIn5+IV2fxPCJ8DdT2ImBSxesGFsREN+0yDcFrfm+0NN473F6Jln7gEwlw==
+Prime2: 7p79fWx/LhUY3EwMi6pqfHubQpqEiNOrYU2GplP2dkVgZ9mkvhXFM+psQF99N03aSbQH7qTBANRYaAdexXjtTw==
+Exponent1: SB+mElLIj3kE3YYBHqX8+EoTnVE+LOwRvxGYvAjPFR1P4K1anKoQPRxqMtFAqKNt6CKFNY78AkyBEQ6TKlblIQ==
+Exponent2: SNlxOmFtUnxOYrM1AU69w9NYyzSxUbSNld89RHpNvD3h+NKRYRb0Za0j72M3rzKteeLkqQ7TfZVWiCv32wHYMQ==
+Coefficient: KPY1TMdEGNcpLJ0dBJQqwvMwH/Oq+gQJETajGLpJIYIWl4Q1hicgeTcZ+G6kBPUbXrL4gPLBLGkdBwd5PfVI+g==
+";
+const RSASHA512_1024_PUB: &str = "example.org.\t3600\tIN\tDNSKEY\t256 3 10 AwEAAdVj2/6BJdu9jzSiC2EaYk2EmlvodZCxwxLRpjvojG9nO1u3FNnS+fhl0Ew8C7vx9y61ItUMIMfLIgTh0dZt5mutYpltXlJINdaOB5/RWyM9xJH3Rh5/6Sp4w2zBU1XBHA+VB8ZfCcCUdPaBl8wZsB/gfPs613AOfOvn4NNl9v65";
+const RSASHA512_1024_PRIV: &str = "Private-key-format: v1.3
+Algorithm: 10 (RSASHA512)
+Modulus: 1WPb/oEl272PNKILYRpiTYSaW+h1kLHDEtGmO+iMb2c7W7cU2dL5+GXQTDwLu/H3LrUi1Qwgx8siBOHR1m3ma61imW1eUkg11o4Hn9FbIz3EkfdGHn/pKnjDbMFTVcEcD5UHxl8JwJR09oGXzBmwH+B8+zrXcA586+fg02X2/rk=
+PublicExponent: AQAB
+PrivateExponent: ODIbHnQOb0cFbpv6GTFkj/uK1wdp5pgZwlv5xi8gxLnP9QBK+m5ILDVL3Le3c2Bucxt6t9aAz3zcUaLSqwC4PEmefXq2Zq8T/tFBzBSMkWBDwa6DQ8xHcRb0UIj4Kj19XWbTKNbTSsV/Z0iBKFmoNd0bl0t2zXAo2vrF0YQItH0=
+Prime1: /flLPMZMqJj3sfsnLGhl+lg3bYf0MmoJH5ZntT3NQrAVD/t/gxvhJYW1WNOda8/SREPXV+VX8mK6609W/mi4Hw==
+Prime2: 1xetyNM2xbzpOVaSNgTDJ4zl0H8MAYi4vcQk7wBZSTjlWbaA4qlOeaBgcW0G10f6HIkNtelnUVVA7/psjObOJw==
+Exponent1: EKrkqidlbocjclXGO17amnRhptmOSCS3VpBbXASjTOYba8IYmzUgMIM25I52vVWVOg+tuUH+5JRgKgM59VZQBw==
+Exponent2: t7kfFPnswAwzvmlG7GM2+tJr/qJ2c9z/yAABeDB5E4VIyk+MWY86W8N0fY4eGMb/SV572pVqTdufYxwpmlUPYw==
+Coefficient: RsbvivlhoTgoaKgXIkAipfdZ3F/ajSpcxD+vLuSg1aF6WTN2vtgigRy6jysibSIeX3rSC5n9WqbnH6jHnCRaWQ==
+";
+
+/// RSA signatures are deterministic (PKCS#1 v1.5), so they must be the bytes
+/// Go's crypto/rsa makes: the expected RRSIGs are from `go run ./go/signref
+/// sign KEY PRIVATE 1700000000 1800000000 < RRSET` (miekg/dns, as CoreDNS).
 #[test]
-fn rsasha1_is_rejected() {
-    let record = new_rr(RSASHA1_PUB).unwrap().unwrap();
-    let e = key::key_from_parts(record, RSASHA1_PRIV).unwrap_err();
-    assert!(e.contains("unsupported algorithm 5"), "{e}");
+fn rsa_signatures_match_go() {
+    let cluster = ["svc.cluster.local.\t5\tIN\tA\t10.0.0.1"];
+    let example = [
+        "www.example.org.\t3600\tIN\tA\t192.0.2.1",
+        "www.example.org.\t3600\tIN\tA\t192.0.2.2",
+    ];
+    let rsasha1_nsec3_pub = RSASHA1_PUB.replace(" 256 3 5 ", " 256 3 7 ");
+    let rsasha1_nsec3_priv = RSASHA1_PRIV.replace("Algorithm: 5 (RSASHA1)", "Algorithm: 7 (RSASHA1NSEC3SHA1)");
+    let tests: [(&str, &str, &[&str], &str); 5] = [
+        (
+            RSASHA1_PUB,
+            RSASHA1_PRIV,
+            &cluster,
+            "svc.cluster.local.\t5\tIN\tRRSIG\tA 5 3 5 20270115080000 20231114221320 45330 cluster.local. K8lAq+hMsBLtVzKJLGTssQ9c3OYowCcoydbETgXvhECJvVEq8U4tO4Lr9ItX41ibRLNnQz4j06xTiXtFRm1Fd7nreQKPhrYzJiHTi9fS0e2BmG3dPsVcyTo1sRCZCKp0zO4h9mZtCP6HRek3iBUYyRKxolLmi/d6XI09LZuc3k8=",
+        ),
+        (
+            &rsasha1_nsec3_pub,
+            &rsasha1_nsec3_priv,
+            &cluster,
+            "svc.cluster.local.\t5\tIN\tRRSIG\tA 7 3 5 20270115080000 20231114221320 45332 cluster.local. UFQxYZlkl5XSv1LPaMe7rvLTx21ip2meRoyzhjsU921MD0xvSbsMlzWNShdnEPhywk0xEH2uErD32TYdvgyLMrqJEt6N90lDpkLL3BPnVnHFNKeO63rp29CKibkvL16BxAd/pRU6zX/Wa/8RCQwy24iPrbQyf7w2+YlvmGiFO6o=",
+        ),
+        (
+            RSASHA256_1024_PUB,
+            RSASHA256_1024_PRIV,
+            &example,
+            "www.example.org.\t3600\tIN\tRRSIG\tA 8 3 3600 20270115080000 20231114221320 38545 example.org. g8hciqfuZAjHy7aNSQd1NUWLbmXRLWeWRWBDdYywb9IqVx4Gf2ji6+U22mV+VRDm4noFOIk5ET9WCX+HuGJKCpyf1xYymbXK+zIMgaRTcQ+9QnzTAhpEETvlaqjAFprT7b/kISVXylKF7T2CQ6vbQ4FegWhoh2h1ljupaLMRnQY=",
+        ),
+        (
+            RSASHA512_1024_PUB,
+            RSASHA512_1024_PRIV,
+            &example,
+            "www.example.org.\t3600\tIN\tRRSIG\tA 10 3 3600 20270115080000 20231114221320 39261 example.org. V0tQnWDOH73YX96svJSHqnE7QZecSQ/VvkTlDkI5zeuHZCyMLlmyRsVg5/6fFsibUHNN/v3cXV5XEZzgubkCIS9mqLL6PRWRoew1BDvuaQYu7cUT9xRjOch0NxFzNQZ8B3PXHXFllWy1tEptWq7awlzJGWUGEzU4H3womUNHEqs=",
+        ),
+        // 2048 bits: ring
+        (
+            CLUSTER_PUB,
+            CLUSTER_PRIV,
+            &cluster,
+            "svc.cluster.local.\t5\tIN\tRRSIG\tA 8 3 5 20270115080000 20231114221320 65355 cluster.local. gGgS1cs/ao4SYkG16nXyKqSz6br3Au4TWovdTXdA3HiuAhfYlgK7sZEEE+MVGE83xtzfejRPQXr87N97y39rx2edGVVpI4QZ//EQft0H7+7xP1fGOS9+8U5kwcvKqSMOssSAw8aaGFT0gSi2R/+COQTx57wa1TjPyCaQEXXmv9LlBRGXXCG2J1jla1tHMwbTT2Zbu2VpRrSYFhHyrBYWVFUD2HQtcexvMleiqA2kbcsKOT02t5GvhPC+qT4KBvFnxWhPwrLJ1M1oTyXKD0INZ4bcVIfDKoxJiRphThi7bnCX3zbHKSIbbQvOOV/mC3BP0ahXkP0pnn0aYXMrtmmH1Q==",
+        ),
+    ];
+    for (public, private, rrset, want) in tests {
+        let k = key_from(public, private);
+        let rrs: Vec<Record> = rrset.iter().map(|s| rr(s)).collect();
+        let signer = k.record.name.clone();
+        let ttl = rrs[0].ttl;
+        let sig = k.sign(&rrs, &signer, ttl, ttl, 1_700_000_000, 1_800_000_000).unwrap();
+        let want = rr(want);
+        assert_eq!(rrsig_of(&sig), rrsig_of(&want), "{public}");
+        assert_eq!(sig.to_string(), want.to_string(), "{public}");
+    }
+}
+
+#[test]
+fn rsa_keys_under_1024_bits_are_rejected() {
+    // GODEBUG=rsa1024min=0 go run ./go/signref gen 8 512 example.org; Go
+    // reads it but refuses to sign with it.
+    let record = rr(
+        "example.org.\t3600\tIN\tDNSKEY\t256 3 8 AwEAAcrTUc6ClFAMOt6rEFVZVzvwYG8Eez+Bs+remtg7/0vwcd55s1EKZF0tGRYvmhoPpkJBTBC3bqQ8IUzqhIxFcBk=",
+    );
+    let private = "Private-key-format: v1.3
+Algorithm: 8 (RSASHA256)
+Modulus: ytNRzoKUUAw63qsQVVlXO/BgbwR7P4Gz6t6a2Dv/S/Bx3nmzUQpkXS0ZFi+aGg+mQkFMELdupDwhTOqEjEVwGQ==
+PublicExponent: AQAB
+PrivateExponent: E1vPvegCXjuJ7jvMlMuGAyS3x5DZb0p4ENhLVjfab6Bpdlx1vnH4D8ILrdQjs6IZjVZfjCQD6Uj238UinlKXaw==
+Prime1: 5E07h+583BkIgPxBp56haM8z3T/yXufEWy/FCOpFAR8=
+Prime2: 427TvlWSD6k/JOf1kKaPsIlQAsUVMVoBLU5xDQSXT8c=
+Exponent1: lQJPw7YGKsXwBfgfhh8EbNsol9UABa+yOm4gZWQ6q7M=
+Exponent2: m1rWGvra1gXXUz97t75/AqkZVXsImfiQO0GM6caMEXs=
+Coefficient: gATsOYb0IIFVhcjEDJ3AicS5XgcPMgU2wHDoIrbreNM=
+";
+    let e = key::key_from_parts(record, private).unwrap_err();
+    assert_eq!(
+        e,
+        "bad private key: crypto/rsa: 512-bit keys are insecure (see https://go.dev/pkg/crypto/rsa#hdr-Minimum_key_size)"
+    );
 }
 
 #[test]
@@ -740,13 +843,13 @@ async fn split_keys_sign_dnskey_with_ksk_only() {
 #[test]
 fn setup_dnssec() {
     let dir = TempDir::new("dnssec-setup");
-    dir.write("Kcluster.local.key", CLUSTER_PUB);
-    dir.write("Kcluster.local.private", CLUSTER_PRIV);
+    dir.write("Kcluster.local.key", RSASHA1_PUB);
+    dir.write("Kcluster.local.private", RSASHA1_PRIV);
     dir.write(
         "ksk_Kcluster.local.key",
-        &CLUSTER_PUB.replace("DNSKEY\t256", "DNSKEY\t257"),
+        &RSASHA1_PUB.replace("DNSKEY 256", "DNSKEY 257"),
     );
-    dir.write("ksk_Kcluster.local.private", CLUSTER_PRIV);
+    dir.write("ksk_Kcluster.local.private", RSASHA1_PRIV);
 
     struct Case {
         input: &'static str,

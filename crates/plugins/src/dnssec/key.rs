@@ -3,7 +3,10 @@
 //!
 //! Port of `plugin/dnssec/dnskey.go` (`ParseKeyFile`) and miekg/dns's
 //! `ReadPrivateKey` and `RRSIG.Sign`. The cryptography is ring's, the same
-//! library hickory-proto (`dnssec-ring`) and rustls use.
+//! library hickory-proto (`dnssec-ring`) and rustls use, except for the RSA
+//! keys ring can't sign with (RSASHA1, keys under 2048 bits, exponents below
+//! 65537): those sign with RustCrypto's `rsa` (PKCS#1 v1.5 is deterministic,
+//! so both give the same signature as Go's `crypto/rsa`).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -22,9 +25,30 @@ enum PrivateKey {
     Ecdsa(EcdsaKeyPair),
     Ed25519(Ed25519KeyPair),
     Rsa(RsaKeyPair, &'static dyn signature::RsaEncoding),
+    /// An RSA key ring refuses, signed with RustCrypto's `rsa`.
+    RsaSoft(Box<rsa::PrivateKey>, RsaHash),
     /// Always fails (tests).
     #[cfg(test)]
     Broken,
+}
+
+/// The digest of an RSA signature (RFC 3110, RFC 5702).
+#[derive(Clone, Copy)]
+enum RsaHash {
+    Sha1,
+    Sha256,
+    Sha512,
+}
+
+impl RsaHash {
+    fn sign(self, k: &rsa::PrivateKey, data: &[u8]) -> rsa::Result<Vec<u8>> {
+        use sha2::Digest;
+        match self {
+            RsaHash::Sha1 => k.sign(rsa::Pkcs1v15Sign::new::<sha1::Sha1>(), &sha1::Sha1::digest(data)),
+            RsaHash::Sha256 => k.sign(rsa::Pkcs1v15Sign::new::<sha2::Sha256>(), &sha2::Sha256::digest(data)),
+            RsaHash::Sha512 => k.sign(rsa::Pkcs1v15Sign::new::<sha2::Sha512>(), &sha2::Sha512::digest(data)),
+        }
+    }
 }
 
 /// A DNSSEC key pair: the public DNSKEY record and its private key, like
@@ -97,6 +121,7 @@ impl Key {
                     .map_err(|_| "RSA signing failed".to_string())?;
                 Ok(sig)
             }
+            PrivateKey::RsaSoft(k, hash) => hash.sign(k, data).map_err(|e| format!("RSA signing failed: {e}")),
             #[cfg(test)]
             PrivateKey::Broken => Err("simulated signing failure".to_string()),
         }
@@ -205,30 +230,24 @@ pub fn key_from_parts(record: Record, private: &str) -> Result<Key, String> {
             PrivateKey::Ed25519(k)
         }
         Algorithm::RSASHA256 | Algorithm::RSASHA512 => {
-            let enc: &'static dyn signature::RsaEncoding = if alg == Algorithm::RSASHA256 {
-                &signature::RSA_PKCS1_SHA256
+            let (enc, hash): (&'static dyn signature::RsaEncoding, _) = if alg == Algorithm::RSASHA256 {
+                (&signature::RSA_PKCS1_SHA256, RsaHash::Sha256)
             } else {
-                &signature::RSA_PKCS1_SHA512
+                (&signature::RSA_PKCS1_SHA512, RsaHash::Sha512)
             };
-            let comps = ring::rsa::KeyPairComponents {
-                public_key: ring::rsa::PublicKeyComponents {
-                    n: b64("modulus")?,
-                    e: b64("publicexponent")?,
-                },
-                d: b64("privateexponent")?,
-                p: b64("prime1")?,
-                q: b64("prime2")?,
-                dP: b64("exponent1")?,
-                dQ: b64("exponent2")?,
-                qInv: b64("coefficient")?,
-            };
-            let k = RsaKeyPair::from_components(&comps)
-                .map_err(|e| format!("bad private key: {e} (ring signs with 2048 to 8192-bit RSA keys)"))?;
-            PrivateKey::Rsa(k, enc)
+            match ring_rsa(&b64) {
+                Some(k) => PrivateKey::Rsa(k, enc),
+                None => PrivateKey::RsaSoft(Box::new(soft_rsa(&b64)?), hash),
+            }
+        }
+        // RFC 8624 deprecates signing with them; CoreDNS still does, silently
+        #[allow(deprecated)]
+        Algorithm::RSASHA1 | Algorithm::RSASHA1NSEC3SHA1 => {
+            PrivateKey::RsaSoft(Box::new(soft_rsa(&b64)?), RsaHash::Sha1)
         }
         other => {
             return Err(format!(
-                "unsupported algorithm {} ({}) for signing: KernDNS signs with RSASHA256, RSASHA512, ECDSAP256SHA256, ECDSAP384SHA384 and ED25519",
+                "unsupported algorithm {} ({}) for signing: KernDNS signs with RSASHA1, RSASHA1-NSEC3-SHA1, RSASHA256, RSASHA512, ECDSAP256SHA256, ECDSAP384SHA384 and ED25519",
                 u8::from(other),
                 other.as_str()
             ));
@@ -239,6 +258,51 @@ pub fn key_from_parts(record: Record, private: &str) -> Result<Key, String> {
         tag,
         private: Arc::new(private),
     })
+}
+
+/// The RSA key as ring takes it, or `None` when ring refuses it (under 2048
+/// bits, an exponent below 65537, missing CRT fields, ...).
+fn ring_rsa(b64: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Option<RsaKeyPair> {
+    let comps = ring::rsa::KeyPairComponents {
+        public_key: ring::rsa::PublicKeyComponents {
+            n: b64("modulus").ok()?,
+            e: b64("publicexponent").ok()?,
+        },
+        d: b64("privateexponent").ok()?,
+        p: b64("prime1").ok()?,
+        q: b64("prime2").ok()?,
+        dP: b64("exponent1").ok()?,
+        dQ: b64("exponent2").ok()?,
+        qInv: b64("coefficient").ok()?,
+    };
+    RsaKeyPair::from_components(&comps).ok()
+}
+
+/// The RSA key from the fields miekg/dns's `readPrivateKeyRSA` reads
+/// (modulus, exponents and primes; the CRT values are computed, as Go
+/// does). Go 1.24 and later refuse to sign with keys under 1024 bits; such
+/// keys are refused here, at startup, with Go's message rather than failing
+/// every signature.
+fn soft_rsa(b64: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<rsa::PrivateKey, String> {
+    let uint = |k: &str| -> Result<rsa::BoxedUint, String> {
+        let v = b64(k)?;
+        let bits = (v.len().max(1) * 8) as u32;
+        rsa::BoxedUint::from_be_slice(&v, bits).map_err(|_| "bad private key".to_string())
+    };
+    let n = uint("modulus")?;
+    let bits = n.bit_width();
+    if bits < 1024 {
+        return Err(format!(
+            "bad private key: crypto/rsa: {bits}-bit keys are insecure (see https://go.dev/pkg/crypto/rsa#hdr-Minimum_key_size)"
+        ));
+    }
+    rsa::PrivateKey::from_components(
+        n,
+        uint("publicexponent")?,
+        uint("privateexponent")?,
+        vec![uint("prime1")?, uint("prime2")?],
+    )
+    .map_err(|e| format!("bad private key: {e}"))
 }
 
 /// The `Key: value` lines of a private key file, keys lowercased.

@@ -26,6 +26,9 @@ hmac.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 ring.workspace = true
+# DNSSEC signing with the RSA keys ring refuses (RSASHA1, under 2048 bits);
+# 0.10 is constant-time (crypto-bigint), see RUSTSEC-2023-0071
+rsa = { version = "0.10", default-features = false, features = ["std", "pkcs1v15", "sha1", "getrandom"] }
 md-5.workspace = true
 pprof.workspace = true
 flate2.workspace = true
