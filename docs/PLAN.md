@@ -511,6 +511,7 @@ strings) are not repeated.
 | `file`, `auto` | a zone file with SOA serial 0 failed `file`'s startup (`auto` skipped it), and `reload_by_mtime` skipped newer files that still had serial 0: the first load compared the serial with a placeholder 0. Now the first load and mtime reloads take any serial; serial reloads still need a changed serial. `dynupdate`'s seed zone (read without a serial check in CoreDNS) loads with serial 0 too | done, follows CoreDNS #8774 (after v1.15.0) |
 | `file`, `auto`, `secondary` | SRV owner names kept their case (CoreDNS #7402, in 1.15.0) and SRV targets weren't lowercased; CoreDNS reverted that: SRV owners are case-folded like every other name (DNS-SD clients take the display name from the PTR data) and targets are lowercased like MX/CNAME targets | done, follows CoreDNS #8537 (after v1.15.0) |
 | `acl` | `block` and `filter` answered with an OPT record (DO set) carrying the EDE even when the query had no EDNS, which RFC 6891 forbids; now the OPT record and EDE are added only when the query has EDNS, with the query's DO bit. The plugin case replay sends `TestACLServeDNS`'s EDE rows with EDNS, as CoreDNS's fixed test does | done, follows CoreDNS #8749 (after v1.15.0) |
+| `erratic` | `truncate AMOUNT` tested `query & AMOUNT == 0` (a bitwise and), so `truncate 5` truncated 1 in 2 queries and `truncate 3` 1 in 4; now 1 in AMOUNT, like `drop` and `delay` | done, follows CoreDNS #8692 (after v1.15.0) |
 
 ## Kubernetes plugin port (M2)
 
