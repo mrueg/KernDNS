@@ -13,7 +13,10 @@
 //!   it. A query waits for a connection at most its read timeout; the
 //!   handshake goes on in the background, so a dead upstream costs a
 //!   query its read timeout and the next upstream is tried within the
-//!   5s forwarding budget.
+//!   5s forwarding budget. This deliberately differs from CoreDNS, whose
+//!   `doqTransport.exchange` waits for the connection with the request's
+//!   context: a black-holed upstream takes the whole 5s budget (the
+//!   handshake timeout) and the query gets SERVFAIL without failover.
 //!
 //! An expired connection is replaced when the next query comes (CoreDNS
 //! also sweeps every 10s); queries still running on it finish first.
@@ -245,9 +248,10 @@ async fn dial(
 }
 
 impl DoqTransport {
-    /// Send `msg` and wait up to `timeout` for a connection and the answer,
-    /// like `doqTransport.exchange`. Also returns our address on the
-    /// connection.
+    /// Send `msg` and wait up to `timeout` for a connection and the answer.
+    /// `doqTransport.exchange` bounds only the answer by `timeout` and the
+    /// connection by the forwarding budget (see the module docs). Also
+    /// returns our address on the connection.
     pub async fn exchange(
         &self,
         msg: &Message,
