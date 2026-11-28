@@ -769,3 +769,24 @@ async fn var_and_expr() {
         "a.example. 60 IN TXT 3.5 true [x y] <no value> 4"
     );
 }
+
+/// Go template features through the plugin: Corefile quoting, the
+/// request's fields, variables, `define`, `range` and `with`.
+#[tokio::test]
+async fn text_template_features() {
+    let directive = r#"template IN TXT example. {
+ match ^(?P<a>[0-9]+)-(?P<b>[0-9]+)[.]example[.]$
+ answer "{{ define \"pair\" }}{{ .a }}+{{ .b }}{{ end }}{{ $n := .Name }}{{ $n }} 60 IN TXT \"{{ template \"pair\" .Group }}\" \"{{ range $i, $m := slice .Match 1 }}{{ if $i }},{{ end }}{{ $m }}{{ end }}\" \"{{ with .Message.IsEdns0 }}{{ .UDPSize }}{{ else }}no edns{{ end }}\" \"{{ .Message.Id }}\""
+}"#;
+    let (_, ts) = parse_with_keys(directive, "example.").unwrap();
+    let mut ctx = Context::new(".", "dns://:53");
+    let (rc, w) = run(&handler(ts), &mut ctx, "1-2.example.", RecordType::TXT).await;
+    assert_eq!(rc.unwrap(), ResponseCode::NoError);
+    let rr = &w.msg().unwrap().answers[0];
+    assert_eq!(rr.name.to_string(), "1-2.example.");
+    let RData::TXT(txt) = &rr.data else {
+        panic!("not a TXT record: {rr}");
+    };
+    let strings: Vec<&[u8]> = txt.txt_data.iter().map(|s| &s[..]).collect();
+    assert_eq!(strings, [&b"1+2"[..], b"1,2", b"no edns", b"1"]);
+}
