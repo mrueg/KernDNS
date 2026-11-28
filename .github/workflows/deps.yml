@@ -45,6 +45,8 @@ jobs:
             tags: allplugins
           - dir: go/difftest
             tags: ''
+          - dir: go/gotmplcases
+            tags: ''
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,6 +62,7 @@ jobs:
             third_party/coredns/go.sum
             go/bridge/go.sum
             go/difftest/go.sum
+            go/gotmplcases/go.sum
       - name: govulncheck ${{ matrix.dir }}
         working-directory: ${{ matrix.dir }}
         run: go run golang.org/x/vuln/cmd/govulncheck@latest -tags '${{ matrix.tags }}' ./...

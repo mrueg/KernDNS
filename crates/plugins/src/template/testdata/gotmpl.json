@@ -1,0 +1,2386 @@
+{
+ "cases": [
+  {
+   "t": "{{ .Name }} 60 IN A 10.{{ .Group.b }}.{{ .Group.c }}.{{ .Group.d }}",
+   "tree": "{{.Name}} 60 IN A 10.{{.Group.b}}.{{.Group.c}}.{{.Group.d}}",
+   "out": "ip-10-95-12-8.example. 60 IN A 10.95.12.8"
+  },
+  {
+   "t": "{{ index .Match 2 }}|{{ index .Match 9 }}",
+   "tree": "{{index .Match 2}}|{{index .Match 9}}",
+   "err": "template: answer:1:24: executing \"answer\" at \u003cindex .Match 9\u003e: error calling index: index out of range: 9"
+  },
+  {
+   "t": "{{ .Name }} 60 IN TXT \"{{ index .Match 5 }}\"",
+   "tree": "{{.Name}} 60 IN TXT \"{{index .Match 5}}\"",
+   "err": "template: answer:1:26: executing \"answer\" at \u003cindex .Match 5\u003e: error calling index: reflect: slice index out of range"
+  },
+  {
+   "t": "{{ parseInt .Group.b 16 8 }}",
+   "tree": "{{parseInt .Group.b 16 8}}",
+   "out": "149"
+  },
+  {
+   "t": "{{ .Name }} 60 IN TXT \"{{ parseInt \"gg\" 16 8 }}\"",
+   "tree": "{{.Name}} 60 IN TXT \"{{parseInt \"gg\" 16 8}}\"",
+   "err": "template: answer:1:26: executing \"answer\" at \u003cparseInt \"gg\" 16 8\u003e: error calling parseInt: strconv.ParseUint: parsing \"gg\": invalid syntax"
+  },
+  {
+   "t": "{{ parseInt \"300\" 10 8 }}",
+   "tree": "{{parseInt \"300\" 10 8}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cparseInt \"300\" 10 8\u003e: error calling parseInt: strconv.ParseUint: parsing \"300\": value out of range"
+  },
+  {
+   "t": "{{ parseInt \"0x1f\" 0 16 }}",
+   "tree": "{{parseInt \"0x1f\" 0 16}}",
+   "out": "31"
+  },
+  {
+   "t": "{{ parseInt \"12\" 1 8 }}",
+   "tree": "{{parseInt \"12\" 1 8}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cparseInt \"12\" 1 8\u003e: error calling parseInt: strconv.ParseUint: parsing \"12\": invalid base 1"
+  },
+  {
+   "t": "{{ parseInt \"1_000\" 0 16 }} {{ parseInt \"12\" 10 65 }}",
+   "tree": "{{parseInt \"1_000\" 0 16}} {{parseInt \"12\" 10 65}}",
+   "err": "template: answer:1:31: executing \"answer\" at \u003cparseInt \"12\" 10 65\u003e: error calling parseInt: strconv.ParseUint: parsing \"12\": invalid bit size 65"
+  },
+  {
+   "t": "{{ parseInt }}",
+   "tree": "{{parseInt}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cparseInt\u003e: wrong number of args for parseInt: want 3 got 0"
+  },
+  {
+   "t": "{{ parseInt 12 10 8 }}",
+   "tree": "{{parseInt 12 10 8}}",
+   "err": "template: answer:1:12: executing \"answer\" at \u003c12\u003e: expected string; found 12"
+  },
+  {
+   "t": "{{ parseInt .Group.zz 10 8 }}",
+   "tree": "{{parseInt .Group.zz 10 8}}",
+   "err": "template: answer:1:18: executing \"answer\" at \u003c.Group.zz\u003e: invalid value; expected string"
+  },
+  {
+   "t": "{{ parseInt .Group.b .Question.Qtype 8 }}",
+   "tree": "{{parseInt .Group.b .Question.Qtype 8}}",
+   "err": "template: answer:1:30: executing \"answer\" at \u003c.Question.Qtype\u003e: wrong type for value; expected int; got uint16"
+  },
+  {
+   "t": "{{ parseInt .Group.b 1e1 8 }} {{ parseInt .Group.b 'a' 64 }}",
+   "tree": "{{parseInt .Group.b 1e1 8}} {{parseInt .Group.b 'a' 64}}",
+   "err": "template: answer:1:33: executing \"answer\" at \u003cparseInt .Group.b 'a' 64\u003e: error calling parseInt: strconv.ParseUint: parsing \"95\": invalid base 97"
+  },
+  {
+   "t": "{{ parseInt .Group.b 10.5 8 }}",
+   "tree": "{{parseInt .Group.b 10.5 8}}",
+   "err": "template: answer:1:21: executing \"answer\" at \u003c10.5\u003e: expected integer; found 10.5"
+  },
+  {
+   "t": "{{ parseInt \"18446744073709551615\" 10 64 }} {{ parseInt \"18446744073709551616\" 10 0 }}",
+   "tree": "{{parseInt \"18446744073709551615\" 10 64}} {{parseInt \"18446744073709551616\" 10 0}}",
+   "err": "template: answer:1:47: executing \"answer\" at \u003cparseInt \"18446744073709551616\" 10 0\u003e: error calling parseInt: strconv.ParseUint: parsing \"18446744073709551616\": value out of range"
+  },
+  {
+   "t": "{{ .Grup.d }}",
+   "tree": "{{.Grup.d}}",
+   "err": "template: answer:1:8: executing \"answer\" at \u003c.Grup.d\u003e: can't evaluate field Grup in type *template.templateData"
+  },
+  {
+   "t": "{{ .Group.missing }}",
+   "tree": "{{.Group.missing}}",
+   "out": "\u003cno value\u003e"
+  },
+  {
+   "t": "{{ .Meta \"foo\" }}-{{ .Meta \"nope\" }}",
+   "tree": "{{.Meta \"foo\"}}-{{.Meta \"nope\"}}",
+   "out": "myfoo-"
+  },
+  {
+   "t": "{{ .Meta }}",
+   "tree": "{{.Meta}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c.Meta\u003e: wrong number of args for Meta: want 1 got 0"
+  },
+  {
+   "t": "{{ .Meta 1 }}",
+   "tree": "{{.Meta 1}}",
+   "err": "template: answer:1:9: executing \"answer\" at \u003c1\u003e: expected string; found 1"
+  },
+  {
+   "t": "{{ .Meta \"foo\" \"bar\" }}",
+   "tree": "{{.Meta \"foo\" \"bar\"}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c.Meta\u003e: wrong number of args for Meta: want 1 got 2"
+  },
+  {
+   "t": "{{ \"bar\" | .Meta }}",
+   "tree": "{{\"bar\" | .Meta}}",
+   "out": "mybar"
+  },
+  {
+   "t": "{{ .Meta .Group.zz }}",
+   "tree": "{{.Meta .Group.zz}}",
+   "err": "template: answer:1:15: executing \"answer\" at \u003c.Group.zz\u003e: invalid value; expected string"
+  },
+  {
+   "t": "{{ if eq .Type \"A\" }}yes{{ else }}no{{ end }}",
+   "tree": "{{if eq .Type \"A\"}}yes{{else}}no{{end}}",
+   "out": "yes"
+  },
+  {
+   "t": "{{ if ne .Class \"IN\" }}x{{ else if eq .Group.b \"95\" }}y{{ else }}z{{ end }}",
+   "tree": "{{if ne .Class \"IN\"}}x{{else}}{{if eq .Group.b \"95\"}}y{{else}}z{{end}}{{end}}",
+   "out": "y"
+  },
+  {
+   "t": "a  {{- .Zone -}}  b",
+   "tree": "a{{.Zone}}b",
+   "out": "aexample.b"
+  },
+  {
+   "t": "{{/* c */}}x {{- /* c2 */ -}} y",
+   "tree": "xy",
+   "out": "xy"
+  },
+  {
+   "t": "{{ printf \"%s-%d-%05.1f-%x-%q-%v\" .Name 42 3.14159 255 \"q\" true }}",
+   "tree": "{{printf \"%s-%d-%05.1f-%x-%q-%v\" .Name 42 3.14159 255 \"q\" true}}",
+   "out": "ip-10-95-12-8.example.-42-003.1-ff-\"q\"-true"
+  },
+  {
+   "t": "{{ printf \"%d\" \"str\" }}|{{ printf \"%s %s\" \"a\" }}|{{ printf \"%s\" \"a\" \"b\" }}",
+   "tree": "{{printf \"%d\" \"str\"}}|{{printf \"%s %s\" \"a\"}}|{{printf \"%s\" \"a\" \"b\"}}",
+   "out": "%!d(string=str)|a %!s(MISSING)|a%!(EXTRA string=b)"
+  },
+  {
+   "t": "{{ .Group.b | printf \"%s!\" }}",
+   "tree": "{{.Group.b | printf \"%s!\"}}",
+   "out": "95!"
+  },
+  {
+   "t": "{{ (index .Message.Question 0).Name }} {{ .Message.Id }} {{ .Message.RecursionDesired }} {{ .Question.Qtype }} {{ .Message.Rcode }}",
+   "tree": "{{(index .Message.Question 0).Name}} {{.Message.Id}} {{.Message.RecursionDesired}} {{.Question.Qtype}} {{.Message.Rcode}}",
+   "out": "Ip-10-95-12-8.example. 4242 true 1 0"
+  },
+  {
+   "t": "{{ .Question }}",
+   "tree": "{{.Question}}",
+   "out": ";Ip-10-95-12-8.example.\tIN\t A"
+  },
+  {
+   "t": "{{ .Match }} {{ .Group }}",
+   "tree": "{{.Match}} {{.Group}}",
+   "out": "[ip-10-95-12-8.example.  95 12 8] map[0:ip-10-95-12-8.example. 1: 2:95 3:12 4:8 b:95 c:12 d:8]"
+  },
+  {
+   "t": "{{ len .Match }} {{ len .Name }} {{ index .Name 0 }} {{ len .Group }}",
+   "tree": "{{len .Match}} {{len .Name}} {{index .Name 0}} {{len .Group}}",
+   "out": "5 22 105 8"
+  },
+  {
+   "t": "{{ and 1 0 }} {{ or 0 \"\" \"x\" }} {{ not 0 }} {{ and 1 \"y\" }} {{ or 0 \"\" }}",
+   "tree": "{{and 1 0}} {{or 0 \"\" \"x\"}} {{not 0}} {{and 1 \"y\"}} {{or 0 \"\"}}",
+   "out": "0 x true y "
+  },
+  {
+   "t": "{{ lt 1 2 }} {{ ge \"b\" \"a\" }} {{ eq 1 2 3 1 }} {{ eq .Question.Qtype 1 }} {{ le 2 2 }} {{ gt 1 2 }}",
+   "tree": "{{lt 1 2}} {{ge \"b\" \"a\"}} {{eq 1 2 3 1}} {{eq .Question.Qtype 1}} {{le 2 2}} {{gt 1 2}}",
+   "out": "true true true true true false"
+  },
+  {
+   "t": "{{ eq \"a\" 1 }}",
+   "tree": "{{eq \"a\" 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ceq \"a\" 1\u003e: error calling eq: incompatible types for comparison: string and int"
+  },
+  {
+   "t": "{{ lt .Group.zz 1 }}",
+   "tree": "{{lt .Group.zz 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003clt .Group.zz 1\u003e: error calling lt: invalid type for comparison"
+  },
+  {
+   "t": "{{ print 1 2 \"a\" \"b\" 3 }}|{{ println 1 \"a\" }}|",
+   "tree": "{{print 1 2 \"a\" \"b\" 3}}|{{println 1 \"a\"}}|",
+   "out": "1 2ab3|1 a\n|"
+  },
+  {
+   "t": "{{ print .Group.missing }} {{ printf \"%s\" .Group.missing }} {{ eq .Group.missing \"a\" }}",
+   "tree": "{{print .Group.missing}} {{printf \"%s\" .Group.missing}} {{eq .Group.missing \"a\"}}",
+   "out": "\u003cnil\u003e %!s(\u003cnil\u003e) false"
+  },
+  {
+   "t": "{{ 0x1F }} {{ 1.5 }} {{ -7 }} {{ 1e3 }} {{ 010 }} {{ \"a\\tb\\x41é\" }} {{ `raw` }} {{ true }}",
+   "tree": "{{0x1F}} {{1.5}} {{-7}} {{1e3}} {{010}} {{\"a\\tb\\x41é\"}} {{`raw`}} {{true}}",
+   "out": "31 1.5 -7 1000 8 a\tbAé raw true"
+  },
+  {
+   "t": "{{ index .Group \"b\" }}|{{ index .Group \"zz\" }}|{{ index .Match }}",
+   "tree": "{{index .Group \"b\"}}|{{index .Group \"zz\"}}|{{index .Match}}",
+   "out": "95||[ip-10-95-12-8.example.  95 12 8]"
+  },
+  {
+   "t": "{{ printf \"%v %v %v\" 1e21 123456789.0 0.000012 }} {{ 0.000012 }} {{ 1e20 }} {{ 100000.0 }}",
+   "tree": "{{printf \"%v %v %v\" 1e21 123456789.0 0.000012}} {{0.000012}} {{1e20}} {{100000.0}}",
+   "out": "1e+21 1.23456789e+08 1.2e-05 1.2e-05 1e+20 100000"
+  },
+  {
+   "t": "{{ printf \"%6.2f|%-6s|%+d|%x|%X|%o|%b|%c|%t\" 3.14159 \"ab\" 5 \"hi\" 255 8 5 65 false }}",
+   "tree": "{{printf \"%6.2f|%-6s|%+d|%x|%X|%o|%b|%c|%t\" 3.14159 \"ab\" 5 \"hi\" 255 8 5 65 false}}",
+   "out": "  3.14|ab    |+5|6869|FF|10|101|A|false"
+  },
+  {
+   "t": "{{ .Name 1 }}",
+   "tree": "{{.Name 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c.Name\u003e: Name has arguments but cannot be invoked as function"
+  },
+  {
+   "t": "{{ \"a\" \"b\" }}",
+   "tree": "{{\"a\" \"b\"}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c\"a\"\u003e: can't give argument to non-function \"a\""
+  },
+  {
+   "t": "{{ index .Match \"x\" }}",
+   "tree": "{{index .Match \"x\"}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cindex .Match \"x\"\u003e: error calling index: cannot index slice/array with type string"
+  },
+  {
+   "t": "{{ len 3 }}",
+   "tree": "{{len 3}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003clen 3\u003e: error calling len: len of type int"
+  },
+  {
+   "t": "{{ printf \"%e %E %g %.3g %G\" 1234.5678 0.000123 100000000.0 3.14159 1e-7 }}",
+   "tree": "{{printf \"%e %E %g %.3g %G\" 1234.5678 0.000123 100000000.0 3.14159 1e-7}}",
+   "out": "1.234568e+03 1.230000E-04 1e+08 3.14 1E-07"
+  },
+  {
+   "t": "{{ .Remote }} {{ .Regex }}",
+   "tree": "{{.Remote}} {{.Regex}}",
+   "out": "10.240.0.1 (^|[.])ip-10-(?P\u003cb\u003e[0-9]*)-(?P\u003cc\u003e[0-9]*)-(?P\u003cd\u003e[0-9]*)[.]example[.]$"
+  },
+  {
+   "t": "{{ if .Group.missing }}a{{ else }}b{{ end }}",
+   "tree": "{{if .Group.missing}}a{{else}}b{{end}}",
+   "out": "b"
+  },
+  {
+   "t": "{{ printf \"%5.2s|%05d|%-5d|%x|%#x|%#o|% d|%3c|%q\" \"abcdef\" -42 3 -255 255 8 5 66 66 }}",
+   "tree": "{{printf \"%5.2s|%05d|%-5d|%x|%#x|%#o|% d|%3c|%q\" \"abcdef\" -42 3 -255 255 8 5 66 66}}",
+   "out": "   ab|-0042|3    |-ff|0xff|010| 5|  B|'B'"
+  },
+  {
+   "t": "{{ printf \"%v\" .Match }} {{ printf \"%q\" .Match }} {{ printf \"%d\" .Message.Id }}",
+   "tree": "{{printf \"%v\" .Match}} {{printf \"%q\" .Match}} {{printf \"%d\" .Message.Id}}",
+   "out": "[ip-10-95-12-8.example.  95 12 8] [\"ip-10-95-12-8.example.\" \"\" \"95\" \"12\" \"8\"] 4242"
+  },
+  {
+   "t": "{{ index .Group.b 0 }} {{ .Group.b.x }}",
+   "tree": "{{index .Group.b 0}} {{.Group.b.x}}",
+   "err": "template: answer:1:32: executing \"answer\" at \u003c.Group.b.x\u003e: can't evaluate field x in type string"
+  },
+  {
+   "t": "{{ (index .Match 2) }}{{ (.Name) }}",
+   "tree": "{{(index .Match 2)}}{{(.Name)}}",
+   "out": "95ip-10-95-12-8.example."
+  },
+  {
+   "t": "{{ index .Match 2 | printf \"\u003c%s\u003e\" | printf \"[%s]\" }}",
+   "tree": "{{index .Match 2 | printf \"\u003c%s\u003e\" | printf \"[%s]\"}}",
+   "out": "[\u003c95\u003e]"
+  },
+  {
+   "t": "{{ printf \"%08.3f|%-8.2f|%+.1e\" -3.14159 2.5 12345.678 }}",
+   "tree": "{{printf \"%08.3f|%-8.2f|%+.1e\" -3.14159 2.5 12345.678}}",
+   "out": "-003.142|2.50    |+1.2e+04"
+  },
+  {
+   "t": "{{ .Message.Question }}",
+   "tree": "{{.Message.Question}}",
+   "out": "[{Ip-10-95-12-8.example. 1 1}]"
+  },
+  {
+   "t": "{{ eq .Message.Id 4242 }} {{ ne .Question.Qclass 3 }}",
+   "tree": "{{eq .Message.Id 4242}} {{ne .Question.Qclass 3}}",
+   "out": "true true"
+  },
+  {
+   "t": "{{ not .Group.missing }} {{ not \"\" }}",
+   "tree": "{{not .Group.missing}} {{not \"\"}}",
+   "out": "true true"
+  },
+  {
+   "t": "{{ if and (eq .Type \"A\") (ne .Group.b \"\") }}{{ .Group.b }}{{ end }}",
+   "tree": "{{if and (eq .Type \"A\") (ne .Group.b \"\")}}{{.Group.b}}{{end}}",
+   "out": "95"
+  },
+  {
+   "t": "{{- \" x \" -}}",
+   "tree": "{{\" x \"}}",
+   "out": " x "
+  },
+  {
+   "t": "{{ printf \"%%|%5%|%\" }}",
+   "tree": "{{printf \"%%|%5%|%\"}}",
+   "out": "%|%|%!(NOVERB)"
+  },
+  {
+   "t": "{{ or }}",
+   "tree": "{{or}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cor\u003e: wrong number of args for or: want at least 1 got 0"
+  },
+  {
+   "t": "{{",
+   "err": "template: answer:1: unclosed action"
+  },
+  {
+   "t": "{{ notAFunction }}",
+   "err": "template: answer:1: function \"notAFunction\" not defined"
+  },
+  {
+   "t": "{{ if .Name }}x",
+   "err": "template: answer:1: unexpected EOF"
+  },
+  {
+   "t": "{{ end }}",
+   "err": "template: answer:1: unexpected {{end}}"
+  },
+  {
+   "t": "{{ else }}",
+   "err": "template: answer:1: unexpected {{else}}"
+  },
+  {
+   "t": "{{ $x }}",
+   "err": "template: answer:1: undefined variable \"$x\""
+  },
+  {
+   "t": "{{ (.Name }}",
+   "err": "template: answer:1: unclosed left paren"
+  },
+  {
+   "t": "{{}}",
+   "err": "template: answer:1: missing value for command"
+  },
+  {
+   "t": "{{ 1.Name }}",
+   "err": "template: answer:1: bad number syntax: \"1.N\""
+  },
+  {
+   "t": "{{ \"x }}",
+   "err": "template: answer:1: unterminated quoted string"
+  },
+  {
+   "t": "{{/* x }}",
+   "err": "template: answer:1: unclosed comment"
+  },
+  {
+   "t": "{{/* x */ }}",
+   "err": "template: answer:1: comment ends before closing delimiter"
+  },
+  {
+   "t": "{{ .Name | 1 }}",
+   "err": "template: answer:1: non executable command in pipeline stage 2"
+  },
+  {
+   "t": "{{ .Name | \"x\" }}",
+   "err": "template: answer:1: non executable command in pipeline stage 2"
+  },
+  {
+   "t": "{{ .Name ) }}",
+   "err": "template: answer:1: unexpected right paren"
+  },
+  {
+   "t": "{{ ( }}",
+   "err": "template: answer:1: unclosed left paren"
+  },
+  {
+   "t": "{{ # }}",
+   "err": "template: answer:1: unexpected \"#\" in command"
+  },
+  {
+   "t": "{{ € }}",
+   "err": "template: answer:1: unrecognized character in action: U+20AC '€'"
+  },
+  {
+   "t": "{{ .Name\n\n",
+   "err": "template: answer:3: unclosed action started at answer:1"
+  },
+  {
+   "t": "a\n{{ if .Name }}\nb\n{{ else }}\n{{ else }}{{ end }}",
+   "err": "template: answer:5: expected end; found {{else}}"
+  },
+  {
+   "t": "{{ range .Match }}{{ else }}x{{ else }}y{{ end }}",
+   "err": "template: answer:1: expected end; found {{else}}"
+  },
+  {
+   "t": "{{ break }}",
+   "err": "template: answer:1: {{break}} outside {{range}}"
+  },
+  {
+   "t": "{{ continue }}",
+   "err": "template: answer:1: {{continue}} outside {{range}}"
+  },
+  {
+   "t": "{{ if .Name }}{{ break }}{{ end }}",
+   "err": "template: answer:1: {{break}} outside {{range}}"
+  },
+  {
+   "t": "{{ range .Match }}{{ break 1 }}{{ end }}",
+   "err": "template: answer:1: unexpected \"1\" in {{break}}"
+  },
+  {
+   "t": "{{ define \"x\" }}",
+   "err": "template: answer:1: unexpected EOF"
+  },
+  {
+   "t": "{{ define x }}{{ end }}",
+   "err": "template: answer:1: unexpected \"x\" in define clause"
+  },
+  {
+   "t": "{{ define \"a\" }}A{{ end }}{{ define \"a\" }}B{{ end }}",
+   "err": "template: answer:1: template: multiple definition of template \"a\""
+  },
+  {
+   "t": "{{ define \"a\" }}{{ else }}{{ end }}",
+   "err": "template: answer:1: unexpected {{else}} in define clause"
+  },
+  {
+   "t": "{{ template }}",
+   "err": "template: answer:1: unexpected \"}}\" in template clause"
+  },
+  {
+   "t": "{{ template x }}",
+   "err": "template: answer:1: unexpected \"x\" in template clause"
+  },
+  {
+   "t": "{{ block \"b\" }}x{{ end }}",
+   "err": "template: answer:1: missing value for block clause"
+  },
+  {
+   "t": "{{ block \"b\" . }}x{{ else }}y{{ end }}",
+   "err": "template: answer:1: unexpected {{else}} in block clause"
+  },
+  {
+   "t": "{{ block \"b\" . }}x",
+   "err": "template: answer:1: unexpected EOF"
+  },
+  {
+   "t": "{{ $x, $y := 1 }}",
+   "err": "template: answer:1: too many declarations in command"
+  },
+  {
+   "t": "{{ range $i, $v, $w := .Match }}{{ end }}",
+   "err": "template: answer:1: too many declarations in range"
+  },
+  {
+   "t": "{{ range $i, 1 }}{{ end }}",
+   "err": "template: answer:1: range can only initialize variables"
+  },
+  {
+   "t": "{{ $x = 1 }}",
+   "tree": "{{$x = 1}}",
+   "err": "template: answer:1:8: executing \"answer\" at \u003c1\u003e: undefined variable: $x"
+  },
+  {
+   "t": "{{ $x := 1 }}{{ if true }}{{ $y := 2 }}{{ end }}{{ $y }}",
+   "err": "template: answer:1: undefined variable \"$y\""
+  },
+  {
+   "t": "{{ with $x := 1 }}{{ end }}{{ $x }}",
+   "err": "template: answer:1: undefined variable \"$x\""
+  },
+  {
+   "t": "{{ 0x }}",
+   "err": "template: answer:1: illegal number syntax: \"0x\""
+  },
+  {
+   "t": "{{ 1e }}",
+   "err": "template: answer:1: illegal number syntax: \"1e\""
+  },
+  {
+   "t": "{{ 08 }}",
+   "err": "template: answer:1: integer overflow: \"08\""
+  },
+  {
+   "t": "{{ 99999999999999999999 }}",
+   "err": "template: answer:1: integer overflow: \"99999999999999999999\""
+  },
+  {
+   "t": "{{ 9223372036854775808 }}",
+   "tree": "{{9223372036854775808}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c9223372036854775808\u003e: 9223372036854775808 overflows int"
+  },
+  {
+   "t": "{{ 18446744073709551615 }}",
+   "tree": "{{18446744073709551615}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c18446744073709551615\u003e: 18446744073709551615 overflows int"
+  },
+  {
+   "t": "{{ 1_000 }} {{ 0b101 }} {{ 0o17 }} {{ 0x1p-2 }} {{ 1. }} {{ .5 }}",
+   "tree": "{{1_000}} {{0b101}} {{0o17}} {{0x1p-2}} {{1.}} {{.5}}",
+   "out": "1000 5 15 0.25 1 0.5"
+  },
+  {
+   "t": "{{ 1__0 }}",
+   "err": "template: answer:1: illegal number syntax: \"1__0\""
+  },
+  {
+   "t": "{{ 'a' }} {{ '\\n' }} {{ '\\x41' }} {{ 'é' }}",
+   "tree": "{{'a'}} {{'\\n'}} {{'\\x41'}} {{'é'}}",
+   "out": "97 10 65 233"
+  },
+  {
+   "t": "{{ 'ab' }}",
+   "err": "template: answer:1: malformed character constant: 'ab'"
+  },
+  {
+   "t": "{{ ' }}",
+   "err": "template: answer:1: unterminated character constant"
+  },
+  {
+   "t": "{{ 1i }} {{ 1+2i }} {{ 2.5i }}",
+   "tree": "{{1i}} {{1+2i}} {{2.5i}}",
+   "out": "(0+1i) (1+2i) (0+2.5i)"
+  },
+  {
+   "t": "{{ \"\\q\" }}",
+   "err": "template: answer:1: invalid syntax"
+  },
+  {
+   "t": "{{ \"\\\"\" }} {{ `a\"b` }}",
+   "tree": "{{\"\\\"\"}} {{`a\"b`}}",
+   "out": "\" a\"b"
+  },
+  {
+   "t": "{{ .Name.  }}",
+   "err": "template: answer:1: unexpected \u003c.\u003e in operand"
+  },
+  {
+   "t": "{{ \"x\".Name }}",
+   "err": "template: answer:1: unexpected . after term \"\\\"x\\\"\""
+  },
+  {
+   "t": "{{ nil.Name }}",
+   "err": "template: answer:1: unexpected . after term \"nil\""
+  },
+  {
+   "t": "{{ (nil).Name }}",
+   "tree": "{{(nil).Name}}",
+   "err": "template: answer:1:4: executing \"answer\" at \u003cnil\u003e: nil is not a command"
+  },
+  {
+   "t": "{{ 3 3 }}",
+   "tree": "{{3 3}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c3\u003e: can't give argument to non-function 3"
+  },
+  {
+   "t": "{{ $.Zone }}",
+   "tree": "{{$.Zone}}",
+   "out": "example."
+  },
+  {
+   "t": "{{ :x }}",
+   "err": "template: answer:1: expected :="
+  },
+  {
+   "t": "{{ x := 1 }}",
+   "err": "template: answer:1: function \"x\" not defined"
+  },
+  {
+   "t": "{{ $x := 1 2 }}",
+   "tree": "{{$x := 1 2}}",
+   "err": "template: answer:1:9: executing \"answer\" at \u003c1\u003e: can't give argument to non-function 1"
+  },
+  {
+   "t": "{{ if }}{{ end }}",
+   "err": "template: answer:1: missing value for if"
+  },
+  {
+   "t": "{{ range }}{{ end }}",
+   "err": "template: answer:1: missing value for range"
+  },
+  {
+   "t": "{{ with }}{{ end }}",
+   "err": "template: answer:1: missing value for with"
+  },
+  {
+   "t": "{{ else if }}",
+   "err": "template: answer:1: unexpected {{else}}"
+  },
+  {
+   "t": "{{ if 1 }}{{ else with 2 }}{{ end }}",
+   "err": "template: answer:1: unexpected \u003cwith\u003e in input"
+  },
+  {
+   "t": "{{ with 1 }}{{ else if 2 }}{{ end }}",
+   "err": "template: answer:1: unexpected \u003cif\u003e in input"
+  },
+  {
+   "t": "{{ end 1 }}",
+   "err": "template: answer:1: unexpected \"1\" in end"
+  },
+  {
+   "t": "{{ else 1 }}",
+   "err": "template: answer:1: unexpected \"1\" in else"
+  },
+  {
+   "t": "{{ .Name\n| printf \"%s\" }}",
+   "tree": "{{.Name | printf \"%s\"}}",
+   "out": "ip-10-95-12-8.example."
+  },
+  {
+   "t": "line1\nline2 {{ .Name |\n }}",
+   "tree": "line1\nline2 {{.Name}}",
+   "out": "line1\nline2 ip-10-95-12-8.example."
+  },
+  {
+   "t": "{{ \"a\nb\" }}",
+   "err": "template: answer:1: unterminated quoted string"
+  },
+  {
+   "t": "{{ `a\nb` }}",
+   "tree": "{{`a\nb`}}",
+   "out": "a\nb"
+  },
+  {
+   "t": "{{ .Name }}{{ .Name",
+   "err": "template: answer:1: unclosed action"
+  },
+  {
+   "t": "{{ - 3 }}",
+   "err": "template: answer:1: illegal number syntax: \"-\""
+  },
+  {
+   "t": "{{-3}} {{- 3 -}} 4",
+   "tree": "{{-3}}{{3}}4",
+   "out": "-334"
+  },
+  {
+   "t": "{{ 3 -}}\n\n x",
+   "tree": "{{3}}x",
+   "out": "3x"
+  },
+  {
+   "t": "x\n\n {{- 3 }}",
+   "tree": "x{{3}}",
+   "out": "x3"
+  },
+  {
+   "t": "{{ .Na-me }}",
+   "err": "template: answer:1: bad character U+002D '-'"
+  },
+  {
+   "t": "{{ $x.y := 1 }}",
+   "err": "template: answer:1: undefined variable \"$x\""
+  },
+  {
+   "t": "{{ define \"answer\" }}X{{ end }}",
+   "tree": "X",
+   "out": "X"
+  },
+  {
+   "t": "  {{ define \"answer\" }}X{{ end }}\n",
+   "tree": "X",
+   "out": "X"
+  },
+  {
+   "t": "Y{{ define \"answer\" }}X{{ end }}",
+   "err": "template: answer:1: template: multiple definition of template \"answer\""
+  },
+  {
+   "t": "{{ $x := .Name }}{{ $x }}",
+   "tree": "{{$x := .Name}}{{$x}}",
+   "out": "ip-10-95-12-8.example."
+  },
+  {
+   "t": "{{ $x := 1 }}{{ $x = 2 }}{{ $x }}",
+   "tree": "{{$x := 1}}{{$x = 2}}{{$x}}",
+   "out": "2"
+  },
+  {
+   "t": "{{ $x := 1 }}{{ if true }}{{ $x = 3 }}{{ $x := 4 }}{{ $x }}{{ end }}{{ $x }}",
+   "tree": "{{$x := 1}}{{if true}}{{$x = 3}}{{$x := 4}}{{$x}}{{end}}{{$x}}",
+   "out": "43"
+  },
+  {
+   "t": "{{ $.Zone }} {{ $.Group.b }}",
+   "tree": "{{$.Zone}} {{$.Group.b}}",
+   "out": "example. 95"
+  },
+  {
+   "t": "{{ $x := .Group }}{{ $x.b }}",
+   "tree": "{{$x := .Group}}{{$x.b}}",
+   "out": "95"
+  },
+  {
+   "t": "{{ $x := 1 }}{{ $x 2 }}",
+   "tree": "{{$x := 1}}{{$x 2}}",
+   "err": "template: answer:1:16: executing \"answer\" at \u003c$x\u003e: can't give argument to non-function $x"
+  },
+  {
+   "t": "{{ $x := .Group }}{{ $x.b 2 }}",
+   "tree": "{{$x := .Group}}{{$x.b 2}}",
+   "err": "template: answer:1:23: executing \"answer\" at \u003c$x.b\u003e: b is not a method but has arguments"
+  },
+  {
+   "t": "{{ $q := index .Message.Question 0 }}{{ $q }} {{ $q.Name }} {{ printf \"%v\" $q }}",
+   "tree": "{{$q := index .Message.Question 0}}{{$q}} {{$q.Name}} {{printf \"%v\" $q}}",
+   "out": ";Ip-10-95-12-8.example.\tIN\t A Ip-10-95-12-8.example. {Ip-10-95-12-8.example. 1 1}"
+  },
+  {
+   "t": "{{ $x := .Var.n }}{{ $x }}",
+   "tree": "{{$x := .Var.n}}{{$x}}",
+   "out": "\u003cno value\u003e"
+  },
+  {
+   "t": "{{ $x := 1 }}",
+   "tree": "{{$x := 1}}",
+   "out": ""
+  },
+  {
+   "t": "{{ ($x := 1) }}",
+   "tree": "{{($x := 1)}}",
+   "out": "1"
+  },
+  {
+   "t": "{{ $x := (1) }}{{ $x }}",
+   "tree": "{{$x := (1)}}{{$x}}",
+   "out": "1"
+  },
+  {
+   "t": "{{ range .Match }}[{{ . }}]{{ end }}",
+   "tree": "{{range .Match}}[{{.}}]{{end}}",
+   "out": "[ip-10-95-12-8.example.][][95][12][8]"
+  },
+  {
+   "t": "{{ range $i, $m := .Match }}{{ $i }}={{ $m }};{{ end }}",
+   "tree": "{{range $i, $m := .Match}}{{$i}}={{$m}};{{end}}",
+   "out": "0=ip-10-95-12-8.example.;1=;2=95;3=12;4=8;"
+  },
+  {
+   "t": "{{ range $m := .Match }}{{ $m }},{{ end }}",
+   "tree": "{{range $m := .Match}}{{$m}},{{end}}",
+   "out": "ip-10-95-12-8.example.,,95,12,8,"
+  },
+  {
+   "t": "{{ range $k, $v := .Group }}{{ $k }}:{{ $v }},{{ end }}",
+   "tree": "{{range $k, $v := .Group}}{{$k}}:{{$v}},{{end}}",
+   "out": "0:ip-10-95-12-8.example.,1:,2:95,3:12,4:8,b:95,c:12,d:8,"
+  },
+  {
+   "t": "{{ range .Group }}{{ . }},{{ end }}",
+   "tree": "{{range .Group}}{{.}},{{end}}",
+   "out": "ip-10-95-12-8.example.,,95,12,8,95,12,8,"
+  },
+  {
+   "t": "{{ range 3 }}{{ . }}{{ end }}|{{ range $i := 3 }}{{ $i }}{{ end }}|{{ range 0 }}x{{ else }}none{{ end }}|{{ range -2 }}x{{ end }}",
+   "tree": "{{range 3}}{{.}}{{end}}|{{range $i := 3}}{{$i}}{{end}}|{{range 0}}x{{else}}none{{end}}|{{range -2}}x{{end}}",
+   "out": "012|012|none|"
+  },
+  {
+   "t": "{{ range $i, $j := 3 }}{{ end }}",
+   "tree": "{{range $i, $j := 3}}{{end}}",
+   "err": "template: answer:1:19: executing \"answer\" at \u003c3\u003e: can't use 3 to iterate over more than one variable"
+  },
+  {
+   "t": "{{ range .Question.Qtype }}{{ . }}{{ printf \"%T\" . }}{{ end }}",
+   "tree": "{{range .Question.Qtype}}{{.}}{{printf \"%T\" .}}{{end}}",
+   "out": "0uint16"
+  },
+  {
+   "t": "{{ range .Var.missing }}x{{ else }}empty{{ end }}",
+   "tree": "{{range .Var.missing}}x{{else}}empty{{end}}",
+   "out": "empty"
+  },
+  {
+   "t": "{{ range .Var.l }}{{ . }}{{ end }}",
+   "tree": "{{range .Var.l}}{{.}}{{end}}",
+   "out": "xy"
+  },
+  {
+   "t": "{{ range .Name }}{{ end }}",
+   "tree": "{{range .Name}}{{end}}",
+   "err": "template: answer:1:9: executing \"answer\" at \u003c.Name\u003e: range can't iterate over ip-10-95-12-8.example."
+  },
+  {
+   "t": "{{ range .Question }}{{ end }}",
+   "tree": "{{range .Question}}{{end}}",
+   "err": "template: answer:1:9: executing \"answer\" at \u003c.Question\u003e: range can't iterate over {Ip-10-95-12-8.example. 1 1}"
+  },
+  {
+   "t": "{{ range .Var.f }}{{ end }}",
+   "tree": "{{range .Var.f}}{{end}}",
+   "err": "template: answer:1:13: executing \"answer\" at \u003c.Var.f\u003e: range can't iterate over 3.5"
+  },
+  {
+   "t": "{{ range .Match }}{{ if eq . \"95\" }}{{ break }}{{ end }}\u003c{{ . }}\u003e{{ end }}",
+   "tree": "{{range .Match}}{{if eq . \"95\"}}{{break}}{{end}}\u003c{{.}}\u003e{{end}}",
+   "out": "\u003cip-10-95-12-8.example.\u003e\u003c\u003e"
+  },
+  {
+   "t": "{{ range .Match }}{{ if eq . \"\" }}{{ continue }}{{ end }}\u003c{{ . }}\u003e{{ end }}",
+   "tree": "{{range .Match}}{{if eq . \"\"}}{{continue}}{{end}}\u003c{{.}}\u003e{{end}}",
+   "out": "\u003cip-10-95-12-8.example.\u003e\u003c95\u003e\u003c12\u003e\u003c8\u003e"
+  },
+  {
+   "t": "{{ range $i, $_ := .Match }}{{ range .Match }}{{ break }}{{ end }}{{ $i }}{{ end }}",
+   "tree": "{{range $i, $_ := .Match}}{{range .Match}}{{break}}{{end}}{{$i}}{{end}}",
+   "err": "template: answer:1:37: executing \"answer\" at \u003c.Match\u003e: can't evaluate field Match in type string"
+  },
+  {
+   "t": "{{ range .Match }}{{ with . }}{{ if eq . \"12\" }}{{ break }}{{ end }}{{ end }}{{ . }};{{ end }}",
+   "tree": "{{range .Match}}{{with .}}{{if eq . \"12\"}}{{break}}{{end}}{{end}}{{.}};{{end}}",
+   "out": "ip-10-95-12-8.example.;;95;"
+  },
+  {
+   "t": "{{ $x := \"\" }}{{ range .Match }}{{ $x = . }}{{ end }}{{ $x }}",
+   "tree": "{{$x := \"\"}}{{range .Match}}{{$x = .}}{{end}}{{$x}}",
+   "out": "8"
+  },
+  {
+   "t": "{{ $i := 0 }}{{ $v := \"\" }}{{ range $i, $v = .Match }}{{ end }}{{ $i }}-{{ $v }}",
+   "tree": "{{$i := 0}}{{$v := \"\"}}{{range $i, $v = .Match}}{{end}}{{$i}}-{{$v}}",
+   "out": "4-8"
+  },
+  {
+   "t": "{{ $v := \"\" }}{{ range $v = .Match }}{{ end }}{{ $v }}",
+   "tree": "{{$v := \"\"}}{{range $v = .Match}}{{end}}{{$v}}",
+   "out": "8"
+  },
+  {
+   "t": "{{ range $i, $v := .Match }}{{ end }}{{ $i }}",
+   "err": "template: answer:1: undefined variable \"$i\""
+  },
+  {
+   "t": "{{ range .Message.Answer }}{{ .Hdr.Name }} {{ . }}|{{ end }}",
+   "tree": "{{range .Message.Answer}}{{.Hdr.Name}} {{.}}|{{end}}",
+   "out": "a.example. a.example.\t60\tIN\tA\t192.0.2.1|a.example. a.example.\t60\tIN\tAAAA\t2001:db8::1|"
+  },
+  {
+   "t": "{{ range $i, $q := .Message.Question }}{{ $i }} {{ $q }} {{ $q.Qtype }}{{ end }}",
+   "tree": "{{range $i, $q := .Message.Question}}{{$i}} {{$q}} {{$q.Qtype}}{{end}}",
+   "out": "0 ;Ip-10-95-12-8.example.\tIN\t A 1"
+  },
+  {
+   "t": "{{ range .Match }}{{ $.Zone }}{{ end }}",
+   "tree": "{{range .Match}}{{$.Zone}}{{end}}",
+   "out": "example.example.example.example.example."
+  },
+  {
+   "t": "{{ range .Match }}{{ .x }}{{ end }}",
+   "tree": "{{range .Match}}{{.x}}{{end}}",
+   "err": "template: answer:1:21: executing \"answer\" at \u003c.x\u003e: can't evaluate field x in type string"
+  },
+  {
+   "t": "{{ with .Group.b }}b={{ . }}{{ end }}",
+   "tree": "{{with .Group.b}}b={{.}}{{end}}",
+   "out": "b=95"
+  },
+  {
+   "t": "{{ with .Group.missing }}x{{ else }}none {{ .Zone }}{{ end }}",
+   "tree": "{{with .Group.missing}}x{{else}}none {{.Zone}}{{end}}",
+   "out": "none example."
+  },
+  {
+   "t": "{{ with .Group.zz }}{{ else with .Group.c }}c={{ . }}{{ end }}",
+   "tree": "{{with .Group.zz}}{{else}}{{with .Group.c}}c={{.}}{{end}}{{end}}",
+   "out": "c=12"
+  },
+  {
+   "t": "{{ with .Group.zz }}{{ else with .Group.yy }}{{ else }}neither{{ end }}",
+   "tree": "{{with .Group.zz}}{{else}}{{with .Group.yy}}{{else}}neither{{end}}{{end}}",
+   "out": "neither"
+  },
+  {
+   "t": "{{ with $x := .Name }}{{ $x }}{{ . }}{{ end }}",
+   "tree": "{{with $x := .Name}}{{$x}}{{.}}{{end}}",
+   "out": "ip-10-95-12-8.example.ip-10-95-12-8.example."
+  },
+  {
+   "t": "{{ with .Message }}{{ .Id }}{{ end }}",
+   "tree": "{{with .Message}}{{.Id}}{{end}}",
+   "out": "4242"
+  },
+  {
+   "t": "{{ with .Message.Answer }}{{ len . }}{{ end }}",
+   "tree": "{{with .Message.Answer}}{{len .}}{{end}}",
+   "out": "2"
+  },
+  {
+   "t": "{{ with .Var.n }}x{{ else }}nil{{ end }}",
+   "tree": "{{with .Var.n}}x{{else}}nil{{end}}",
+   "out": "nil"
+  },
+  {
+   "t": "{{ with 0 }}x{{ else }}zero{{ end }}",
+   "tree": "{{with 0}}x{{else}}zero{{end}}",
+   "out": "zero"
+  },
+  {
+   "t": "{{ if .Var.b }}t{{ end }}{{ if .Var.n }}n{{ else }}nn{{ end }}{{ if .Var.l }}l{{ end }}{{ if .Question }}q{{ end }}",
+   "tree": "{{if .Var.b}}t{{end}}{{if .Var.n}}n{{else}}nn{{end}}{{if .Var.l}}l{{end}}{{if .Question}}q{{end}}",
+   "out": "tnnlq"
+  },
+  {
+   "t": "{{ if 0.0 }}a{{ else if \"\" }}b{{ else if .Match }}c{{ end }}",
+   "tree": "{{if 0.0}}a{{else}}{{if \"\"}}b{{else}}{{if .Match}}c{{end}}{{end}}{{end}}",
+   "out": "c"
+  },
+  {
+   "t": "{{ if $x := .Name }}{{ $x }}{{ end }}",
+   "tree": "{{if $x := .Name}}{{$x}}{{end}}",
+   "out": "ip-10-95-12-8.example."
+  },
+  {
+   "t": "{{ if (index .Message.Question 0) }}struct{{ end }}",
+   "tree": "{{if (index .Message.Question 0)}}struct{{end}}",
+   "out": "struct"
+  },
+  {
+   "t": "{{ define \"ip\" }}10.{{ .b }}.{{ .c }}.{{ .d }}{{ end }}{{ .Name }} 60 IN A {{ template \"ip\" .Group }}",
+   "tree": "{{.Name}} 60 IN A {{template \"ip\" .Group}}",
+   "out": "ip-10-95-12-8.example. 60 IN A 10.95.12.8"
+  },
+  {
+   "t": "{{ block \"x\" .Zone }}[{{ . }}]{{ end }}",
+   "tree": "{{template \"x\" .Zone}}",
+   "out": "[example.]"
+  },
+  {
+   "t": "{{ define \"t\" }}[{{ . }}]{{ end }}{{ template \"t\" }}{{ template \"t\" 1 }}",
+   "tree": "{{template \"t\"}}{{template \"t\" 1}}",
+   "out": "[\u003cno value\u003e][1]"
+  },
+  {
+   "t": "{{ template \"nope\" }}",
+   "tree": "{{template \"nope\"}}",
+   "err": "template: answer:1:12: executing \"answer\" at \u003c{{template \"nope\"}}\u003e: template \"nope\" not defined"
+  },
+  {
+   "t": "{{ define \"e\" }}{{ index .Match 9 }}{{ end }}{{ template \"e\" . }}",
+   "tree": "{{template \"e\" .}}",
+   "err": "template: answer:1:19: executing \"e\" at \u003cindex .Match 9\u003e: error calling index: index out of range: 9"
+  },
+  {
+   "t": "{{ define \"e\" }}\n  {{ .Foo }}{{ end }}{{ template \"e\" . }}",
+   "tree": "{{template \"e\" .}}",
+   "err": "template: answer:2:5: executing \"e\" at \u003c.Foo\u003e: can't evaluate field Foo in type *template.templateData"
+  },
+  {
+   "t": "{{ define \"v\" }}{{ $ }}{{ end }}{{ $x := 1 }}{{ template \"v\" 5 }}",
+   "tree": "{{$x := 1}}{{template \"v\" 5}}",
+   "out": "5"
+  },
+  {
+   "t": "{{ define \"r\" }}{{ if . }}{{ template \"r\" (slice . 1) }}{{ index . 0 }}{{ end }}{{ end }}{{ template \"r\" .Match }}",
+   "tree": "{{template \"r\" .Match}}",
+   "out": "81295ip-10-95-12-8.example."
+  },
+  {
+   "t": "{{ define \"x\" }}{{ range . }}{{ . }}{{ end }}{{ end }}{{ template \"x\" .Match }}",
+   "tree": "{{template \"x\" .Match}}",
+   "out": "ip-10-95-12-8.example.95128"
+  },
+  {
+   "t": "{{ define \"a\" }}A{{ end }}{{ define \"a\" }}   {{ end }}{{ template \"a\" }}",
+   "tree": "{{template \"a\"}}",
+   "out": "A"
+  },
+  {
+   "t": "{{ define \"a\" }}   {{ end }}{{ define \"a\" }}A{{ end }}{{ template \"a\" }}",
+   "tree": "{{template \"a\"}}",
+   "out": "A"
+  },
+  {
+   "t": "{{ block \"b\" . }}{{ .Zone }}{{ end }}{{ define \"b\" }}override{{ end }}",
+   "err": "template: answer:1: template: multiple definition of template \"b\""
+  },
+  {
+   "t": "{{ .Name | len }}",
+   "tree": "{{.Name | len}}",
+   "out": "22"
+  },
+  {
+   "t": "{{ \"a\" | printf \"%s%s\" \"b\" }}",
+   "tree": "{{\"a\" | printf \"%s%s\" \"b\"}}",
+   "out": "ba"
+  },
+  {
+   "t": "{{ len .Match | printf \"%03d\" }}",
+   "tree": "{{len .Match | printf \"%03d\"}}",
+   "out": "005"
+  },
+  {
+   "t": "{{ .Group | len }}",
+   "tree": "{{.Group | len}}",
+   "out": "8"
+  },
+  {
+   "t": "{{ 1 | not }}",
+   "tree": "{{1 | not}}",
+   "out": "false"
+  },
+  {
+   "t": "{{ .Group.b | .Meta }}",
+   "tree": "{{.Group.b | .Meta}}",
+   "out": ""
+  },
+  {
+   "t": "{{ .Group | index }}",
+   "tree": "{{.Group | index}}",
+   "out": "map[0:ip-10-95-12-8.example. 1: 2:95 3:12 4:8 b:95 c:12 d:8]"
+  },
+  {
+   "t": "{{ 1 | .Zone }}",
+   "tree": "{{1 | .Zone}}",
+   "err": "template: answer:1:7: executing \"answer\" at \u003c.Zone\u003e: Zone has arguments but cannot be invoked as function"
+  },
+  {
+   "t": "{{ \"x\" | (printf \"%s\") }}",
+   "tree": "{{\"x\" | (printf \"%s\")}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c\"x\"\u003e: can't give argument to non-function printf \"%s\""
+  },
+  {
+   "t": "{{ (printf \"%s\" \"x\") 1 }}",
+   "tree": "{{(printf \"%s\" \"x\") 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c(printf \"%s\" \"x\") 1\u003e: can't give argument to non-function printf \"%s\" \"x\""
+  },
+  {
+   "t": "{{ \"b\" | index .Group }}",
+   "tree": "{{\"b\" | index .Group}}",
+   "out": "95"
+  },
+  {
+   "t": "{{ .Match | slice }}",
+   "tree": "{{.Match | slice}}",
+   "out": "[ip-10-95-12-8.example.  95 12 8]"
+  },
+  {
+   "t": "{{ 1 | eq 1 }}",
+   "tree": "{{1 | eq 1}}",
+   "out": "true"
+  },
+  {
+   "t": "{{ 2 | and 1 }}{{ 0 | or 0 }}",
+   "tree": "{{2 | and 1}}{{0 | or 0}}",
+   "out": "20"
+  },
+  {
+   "t": "{{ .Group.zz | and 1 }}",
+   "tree": "{{.Group.zz | and 1}}",
+   "out": "\u003cno value\u003e"
+  },
+  {
+   "t": "{{ and }}",
+   "tree": "{{and}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cand\u003e: wrong number of args for and: want at least 1 got 0"
+  },
+  {
+   "t": "{{ and .Group.zz 1 }}|{{ or .Group.zz .Var.n }}|{{ and 1 .Var.n }}",
+   "tree": "{{and .Group.zz 1}}|{{or .Group.zz .Var.n}}|{{and 1 .Var.n}}",
+   "out": "\u003cno value\u003e|\u003cno value\u003e|\u003cno value\u003e"
+  },
+  {
+   "t": "{{ not }}{{ not 1 2 }}",
+   "tree": "{{not}}{{not 1 2}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cnot\u003e: wrong number of args for not: want 1 got 0"
+  },
+  {
+   "t": "{{ not nil }}",
+   "tree": "{{not nil}}",
+   "out": "true"
+  },
+  {
+   "t": "{{ len .Var }} {{ len .Var.l }} {{ len .Message.Answer }} {{ len \"é\" }}",
+   "tree": "{{len .Var}} {{len .Var.l}} {{len .Message.Answer}} {{len \"é\"}}",
+   "out": "6 2 2 2"
+  },
+  {
+   "t": "{{ len .Group.zz }}",
+   "tree": "{{len .Group.zz}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003clen .Group.zz\u003e: error calling len: reflect: call of reflect.Value.Type on zero Value"
+  },
+  {
+   "t": "{{ len .Var.n }}",
+   "tree": "{{len .Var.n}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003clen .Var.n\u003e: error calling len: len of nil pointer"
+  },
+  {
+   "t": "{{ len nil }}",
+   "tree": "{{len nil}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003clen nil\u003e: error calling len: reflect: call of reflect.Value.Type on zero Value"
+  },
+  {
+   "t": "{{ len .Message }}",
+   "tree": "{{len .Message}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003clen .Message\u003e: error calling len: len of type dns.Msg"
+  },
+  {
+   "t": "{{ index .Var.l 1 }} {{ index .Var \"ttl\" }} {{ index .Var \"zz\" }} {{ index .Group nil }}",
+   "tree": "{{index .Var.l 1}} {{index .Var \"ttl\"}} {{index .Var \"zz\"}} {{index .Group nil}}",
+   "err": "template: answer:1:69: executing \"answer\" at \u003cindex .Group nil\u003e: error calling index: value is nil; should be of type string"
+  },
+  {
+   "t": "{{ index .Group 1 }}",
+   "tree": "{{index .Group 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cindex .Group 1\u003e: error calling index: value has type int; should be string"
+  },
+  {
+   "t": "{{ index .Match -1 }}",
+   "tree": "{{index .Match -1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cindex .Match -1\u003e: error calling index: index out of range: -1"
+  },
+  {
+   "t": "{{ index \"abc\" 1 }} {{ index .Match 2 0 }}",
+   "tree": "{{index \"abc\" 1}} {{index .Match 2 0}}",
+   "out": "98 57"
+  },
+  {
+   "t": "{{ index .Match .Var.ttl }}",
+   "tree": "{{index .Match .Var.ttl}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cindex .Match .Var.ttl\u003e: error calling index: index out of range: 60"
+  },
+  {
+   "t": "{{ index .Match .Question.Qtype }}",
+   "tree": "{{index .Match .Question.Qtype}}",
+   "out": ""
+  },
+  {
+   "t": "{{ index nil 1 }}",
+   "tree": "{{index nil 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cindex nil 1\u003e: error calling index: index of untyped nil"
+  },
+  {
+   "t": "{{ index .Var.n 1 }}",
+   "tree": "{{index .Var.n 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cindex .Var.n 1\u003e: error calling index: index of untyped nil"
+  },
+  {
+   "t": "{{ index .Message.Answer 0 }}",
+   "tree": "{{index .Message.Answer 0}}",
+   "out": "a.example.\t60\tIN\tA\t192.0.2.1"
+  },
+  {
+   "t": "{{ index .Message 0 }}",
+   "tree": "{{index .Message 0}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cindex .Message 0\u003e: error calling index: can't index item of type dns.Msg"
+  },
+  {
+   "t": "{{ index 1 }}",
+   "tree": "{{index 1}}",
+   "out": "1"
+  },
+  {
+   "t": "{{ index .Message.Question 1 }}",
+   "tree": "{{index .Message.Question 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cindex .Message.Question 1\u003e: error calling index: reflect: slice index out of range"
+  },
+  {
+   "t": "{{ slice .Name 0 2 }} {{ slice .Match 1 3 }} {{ slice .Match 3 }} {{ slice .Match }} {{ slice \"abc\" 3 }}",
+   "tree": "{{slice .Name 0 2}} {{slice .Match 1 3}} {{slice .Match 3}} {{slice .Match}} {{slice \"abc\" 3}}",
+   "out": "ip [ 95] [12 8] [ip-10-95-12-8.example.  95 12 8] "
+  },
+  {
+   "t": "{{ slice .Match 3 1 }}",
+   "tree": "{{slice .Match 3 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cslice .Match 3 1\u003e: error calling slice: invalid slice index: 3 \u003e 1"
+  },
+  {
+   "t": "{{ slice .Name 1 2 3 }}",
+   "tree": "{{slice .Name 1 2 3}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cslice .Name 1 2 3\u003e: error calling slice: cannot 3-index slice a string"
+  },
+  {
+   "t": "{{ slice .Match 0 1 2 }} {{ len (slice .Match 0 1 2) }}",
+   "tree": "{{slice .Match 0 1 2}} {{len (slice .Match 0 1 2)}}",
+   "out": "[ip-10-95-12-8.example.] 1"
+  },
+  {
+   "t": "{{ slice .Match 0 1 2 3 }}",
+   "tree": "{{slice .Match 0 1 2 3}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cslice .Match 0 1 2 3\u003e: error calling slice: too many slice indexes: 4"
+  },
+  {
+   "t": "{{ slice .Match 0 2 1 }}",
+   "tree": "{{slice .Match 0 2 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cslice .Match 0 2 1\u003e: error calling slice: invalid slice index: 2 \u003e 1"
+  },
+  {
+   "t": "{{ slice .Match 0 9 }}",
+   "tree": "{{slice .Match 0 9}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cslice .Match 0 9\u003e: error calling slice: index out of range: 9"
+  },
+  {
+   "t": "{{ slice 1 2 }}",
+   "tree": "{{slice 1 2}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cslice 1 2\u003e: error calling slice: can't slice item of type int"
+  },
+  {
+   "t": "{{ slice nil }}",
+   "tree": "{{slice nil}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cslice nil\u003e: error calling slice: slice of untyped nil"
+  },
+  {
+   "t": "{{ slice .Var.n }}",
+   "tree": "{{slice .Var.n}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cslice .Var.n\u003e: error calling slice: slice of untyped nil"
+  },
+  {
+   "t": "{{ slice .Match .Var.ttl }}",
+   "tree": "{{slice .Match .Var.ttl}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cslice .Match .Var.ttl\u003e: error calling slice: cannot index slice/array with type interface {}"
+  },
+  {
+   "t": "{{ slice .Match (index .Var \"ttl\") }}",
+   "tree": "{{slice .Match (index .Var \"ttl\")}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cslice .Match (index .Var \"ttl\")\u003e: error calling slice: index out of range: 60"
+  },
+  {
+   "t": "{{ print }}|{{ println }}|{{ print nil }}|{{ print .Var.n }}|{{ print 1 2 }}|{{ print \"a\" 1 \"b\" }}|{{ print .Var.ttl .Var.f }}",
+   "tree": "{{print}}|{{println}}|{{print nil}}|{{print .Var.n}}|{{print 1 2}}|{{print \"a\" 1 \"b\"}}|{{print .Var.ttl .Var.f}}",
+   "out": "|\n|\u003cnil\u003e|\u003cnil\u003e|1 2|a1b|60 3.5"
+  },
+  {
+   "t": "{{ print .Question }} {{ print (index .Message.Question 0) }}",
+   "tree": "{{print .Question}} {{print (index .Message.Question 0)}}",
+   "out": ";Ip-10-95-12-8.example.\tIN\t A {Ip-10-95-12-8.example. 1 1}"
+  },
+  {
+   "t": "{{ println .Question .Group.b }}",
+   "tree": "{{println .Question .Group.b}}",
+   "out": ";Ip-10-95-12-8.example.\tIN\t A 95\n"
+  },
+  {
+   "t": "{{ print .Message.Answer }}",
+   "tree": "{{print .Message.Answer}}",
+   "out": "[a.example.\t60\tIN\tA\t192.0.2.1 a.example.\t60\tIN\tAAAA\t2001:db8::1]"
+  },
+  {
+   "t": "{{ html \"\u003ca href='x'\u003e\u0026\\\"\" }}|{{ html .Name 1 }}|{{ html }}|{{ html nil }}|{{ html .Var.n }}|{{ html .Question }}",
+   "tree": "{{html \"\u003ca href='x'\u003e\u0026\\\"\"}}|{{html .Name 1}}|{{html}}|{{html nil}}|{{html .Var.n}}|{{html .Question}}",
+   "out": "\u0026lt;a href=\u0026#39;x\u0026#39;\u0026gt;\u0026amp;\u0026#34;|ip-10-95-12-8.example.1||\u0026lt;no value\u0026gt;|\u0026lt;no value\u0026gt;|;Ip-10-95-12-8.example.\tIN\t A"
+  },
+  {
+   "t": "{{ js \"it's \u003cb\u003e\\\"=\\u2028\\\\\" }}|{{ js 1 \"é\" }}|{{ js \"\\x01\\x7f\" }}",
+   "tree": "{{js \"it's \u003cb\u003e\\\"=\\u2028\\\\\"}}|{{js 1 \"é\"}}|{{js \"\\x01\\x7f\"}}",
+   "out": "it\\'s \\u003Cb\\u003E\\\"\\u003D\\u2028\\\\|1é|\\u0001"
+  },
+  {
+   "t": "{{ urlquery \"a b\u0026c=d/é~\" }}|{{ urlquery .Match }}|{{ urlquery }}",
+   "tree": "{{urlquery \"a b\u0026c=d/é~\"}}|{{urlquery .Match}}|{{urlquery}}",
+   "out": "a+b%26c%3Dd%2F%C3%A9~|%5Bip-10-95-12-8.example.++95+12+8%5D|"
+  },
+  {
+   "t": "{{ html .Group.zz }}|{{ js .Group }}",
+   "tree": "{{html .Group.zz}}|{{js .Group}}",
+   "out": "\u0026lt;no value\u0026gt;|map[0:ip-10-95-12-8.example. 1: 2:95 3:12 4:8 b:95 c:12 d:8]"
+  },
+  {
+   "t": "{{ eq .Question.Qtype 1 28 }} {{ eq 1.5 1.5 }} {{ eq \"a\" \"b\" \"a\" }} {{ eq true true }} {{ eq 1i 1i }}",
+   "tree": "{{eq .Question.Qtype 1 28}} {{eq 1.5 1.5}} {{eq \"a\" \"b\" \"a\"}} {{eq true true}} {{eq 1i 1i}}",
+   "out": "true true true true true"
+  },
+  {
+   "t": "{{ lt 1 2.5 }}",
+   "tree": "{{lt 1 2.5}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003clt 1 2.5\u003e: error calling lt: incompatible types for comparison: int and float64"
+  },
+  {
+   "t": "{{ lt 1.5 2.5 }} {{ lt -1 .Message.Id }} {{ lt .Message.Id -1 }} {{ gt \"b\" \"a\" }} {{ le \"a\" \"a\" }} {{ ge 1 2 }}",
+   "tree": "{{lt 1.5 2.5}} {{lt -1 .Message.Id}} {{lt .Message.Id -1}} {{gt \"b\" \"a\"}} {{le \"a\" \"a\"}} {{ge 1 2}}",
+   "out": "true true false true true false"
+  },
+  {
+   "t": "{{ lt true false }}",
+   "tree": "{{lt true false}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003clt true false\u003e: error calling lt: invalid type for comparison"
+  },
+  {
+   "t": "{{ lt 1i 2i }}",
+   "tree": "{{lt 1i 2i}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003clt 1i 2i\u003e: error calling lt: invalid type for comparison"
+  },
+  {
+   "t": "{{ lt .Match .Match }}",
+   "tree": "{{lt .Match .Match}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003clt .Match .Match\u003e: error calling lt: invalid type for comparison"
+  },
+  {
+   "t": "{{ eq 1 }}",
+   "tree": "{{eq 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ceq 1\u003e: error calling eq: missing argument for comparison"
+  },
+  {
+   "t": "{{ eq }}",
+   "tree": "{{eq}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ceq\u003e: wrong number of args for eq: want at least 1 got 0"
+  },
+  {
+   "t": "{{ ne 1 }}",
+   "tree": "{{ne 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cne\u003e: wrong number of args for ne: want 2 got 1"
+  },
+  {
+   "t": "{{ ne 1 2 3 }}",
+   "tree": "{{ne 1 2 3}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cne\u003e: wrong number of args for ne: want 2 got 3"
+  },
+  {
+   "t": "{{ eq .Group.zz .Group.yy }} {{ eq .Group.zz 1 }} {{ eq .Var.n nil }} {{ eq .Var.n .Group.zz }}",
+   "tree": "{{eq .Group.zz .Group.yy}} {{eq .Group.zz 1}} {{eq .Var.n nil}} {{eq .Var.n .Group.zz}}",
+   "out": "true false true true"
+  },
+  {
+   "t": "{{ eq .Match .Match }}",
+   "tree": "{{eq .Match .Match}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ceq .Match .Match\u003e: error calling eq: non-comparable type [ip-10-95-12-8.example.  95 12 8]: []string"
+  },
+  {
+   "t": "{{ eq .Group .Group }}",
+   "tree": "{{eq .Group .Group}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ceq .Group .Group\u003e: error calling eq: non-comparable type map[0:ip-10-95-12-8.example. 1: 2:95 3:12 4:8 b:95 c:12 d:8]: map[string]string"
+  },
+  {
+   "t": "{{ eq .Question .Question }} {{ eq .Message .Message }}",
+   "tree": "{{eq .Question .Question}} {{eq .Message .Message}}",
+   "out": "true true"
+  },
+  {
+   "t": "{{ eq (index .Message.Question 0) (index .Message.Question 0) }}",
+   "tree": "{{eq (index .Message.Question 0) (index .Message.Question 0)}}",
+   "out": "true"
+  },
+  {
+   "t": "{{ eq .Match nil }}",
+   "tree": "{{eq .Match nil}}",
+   "out": "false"
+  },
+  {
+   "t": "{{ eq .Message nil }}",
+   "tree": "{{eq .Message nil}}",
+   "out": "false"
+  },
+  {
+   "t": "{{ eq (index .Message.Answer 0) (index .Message.Answer 0) }}",
+   "tree": "{{eq (index .Message.Answer 0) (index .Message.Answer 0)}}",
+   "out": "true"
+  },
+  {
+   "t": "{{ eq .Var.ttl 60 }} {{ eq .Var.f 3.5 }} {{ eq .Var.s \"str\" }} {{ lt .Var.ttl 61 }}",
+   "tree": "{{eq .Var.ttl 60}} {{eq .Var.f 3.5}} {{eq .Var.s \"str\"}} {{lt .Var.ttl 61}}",
+   "out": "true true true true"
+  },
+  {
+   "t": "{{ eq .Question.Qtype .Var.ttl }}",
+   "tree": "{{eq .Question.Qtype .Var.ttl}}",
+   "out": "false"
+  },
+  {
+   "t": "{{ ge .Message.Id 4242 }} {{ le .Message.Id 4241 }} {{ gt .Message.Rcode -1 }}",
+   "tree": "{{ge .Message.Id 4242}} {{le .Message.Id 4241}} {{gt .Message.Rcode -1}}",
+   "out": "true false true"
+  },
+  {
+   "t": "{{ call }}",
+   "tree": "{{call}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ccall\u003e: wrong number of args for call: want at least 1 got 0"
+  },
+  {
+   "t": "{{ call .Name }}",
+   "tree": "{{call .Name}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ccall .Name\u003e: error calling call: non-function .Name of type string"
+  },
+  {
+   "t": "{{ call nil }}",
+   "tree": "{{call nil}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ccall nil\u003e: error calling call: call of nil"
+  },
+  {
+   "t": "{{ call .Group.zz }}",
+   "tree": "{{call .Group.zz}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ccall .Group.zz\u003e: error calling call: call of nil"
+  },
+  {
+   "t": "{{ \"x\" | call }}",
+   "tree": "{{\"x\" | call}}",
+   "err": "template: answer:1:9: executing \"answer\" at \u003ccall\u003e: error calling call: non-function x of type string"
+  },
+  {
+   "t": "{{ 1 | call }}",
+   "tree": "{{1 | call}}",
+   "err": "template: answer:1:7: executing \"answer\" at \u003ccall\u003e: error calling call: non-function \u003cint Value\u003e of type int"
+  },
+  {
+   "t": "{{ call .Meta }}",
+   "tree": "{{call .Meta}}",
+   "err": "template: answer:1:8: executing \"answer\" at \u003c.Meta\u003e: wrong number of args for Meta: want 1 got 0"
+  },
+  {
+   "t": "{{ printf \"%T %T %T %T %T %T %T\" 1 1.5 \"s\" true .Message.Id .Match .Group }}",
+   "tree": "{{printf \"%T %T %T %T %T %T %T\" 1 1.5 \"s\" true .Message.Id .Match .Group}}",
+   "out": "int float64 string bool uint16 []string map[string]string"
+  },
+  {
+   "t": "{{ printf \"%T %T %T %T %T\" .Question .Message (index .Message.Question 0) .Var.ttl .Var.n }}",
+   "tree": "{{printf \"%T %T %T %T %T\" .Question .Message (index .Message.Question 0) .Var.ttl .Var.n}}",
+   "out": "*dns.Question *dns.Msg dns.Question int \u003cnil\u003e"
+  },
+  {
+   "t": "{{ printf \"%T %T %T\" .Message.Answer (index .Message.Answer 0) .Var }}",
+   "tree": "{{printf \"%T %T %T\" .Message.Answer (index .Message.Answer 0) .Var}}",
+   "out": "[]dns.RR *dns.A map[string]interface {}"
+  },
+  {
+   "t": "{{ printf \"%v|%+v|%s\" .Question .Question .Question }}",
+   "tree": "{{printf \"%v|%+v|%s\" .Question .Question .Question}}",
+   "out": ";Ip-10-95-12-8.example.\tIN\t A|;Ip-10-95-12-8.example.\tIN\t A|;Ip-10-95-12-8.example.\tIN\t A"
+  },
+  {
+   "t": "{{ printf \"%v|%+v|%#v\" (index .Message.Question 0) (index .Message.Question 0) (index .Message.Question 0) }}",
+   "tree": "{{printf \"%v|%+v|%#v\" (index .Message.Question 0) (index .Message.Question 0) (index .Message.Question 0)}}",
+   "out": "{Ip-10-95-12-8.example. 1 1}|{Name:Ip-10-95-12-8.example. Qtype:1 Qclass:1}|dns.Question{Name:\"Ip-10-95-12-8.example.\", Qtype:0x1, Qclass:0x1}"
+  },
+  {
+   "t": "{{ printf \"%d\" .Question }}",
+   "tree": "{{printf \"%d\" .Question}}",
+   "out": "\u0026{%!d(string=Ip-10-95-12-8.example.) 1 1}"
+  },
+  {
+   "t": "{{ printf \"%x %X % x %#x\" .Name .Group.b \"ab\" \"ab\" }}",
+   "tree": "{{printf \"%x %X % x %#x\" .Name .Group.b \"ab\" \"ab\"}}",
+   "out": "69702d31302d39352d31322d382e6578616d706c652e 3935 61 62 0x6162"
+  },
+  {
+   "t": "{{ printf \"%q %#q %+q\" \"a\\\"b\" \"ab\" \"é\" }}",
+   "tree": "{{printf \"%q %#q %+q\" \"a\\\"b\" \"ab\" \"é\"}}",
+   "out": "\"a\\\"b\" `ab` \"\\u00e9\""
+  },
+  {
+   "t": "{{ printf \"%U %#U %c %q\" 0x1F600 65 0x1F600 0x1F600 }}",
+   "tree": "{{printf \"%U %#U %c %q\" 0x1F600 65 0x1F600 0x1F600}}",
+   "out": "U+1F600 U+0041 'A' 😀 '😀'"
+  },
+  {
+   "t": "{{ printf \"%[2]s %[1]s %s\" \"a\" \"b\" }}",
+   "tree": "{{printf \"%[2]s %[1]s %s\" \"a\" \"b\"}}",
+   "out": "b a b"
+  },
+  {
+   "t": "{{ printf \"%[3]s\" \"a\" }}|{{ printf \"%[x]s\" \"a\" }}|{{ printf \"%[1]\" \"a\" }}",
+   "tree": "{{printf \"%[3]s\" \"a\"}}|{{printf \"%[x]s\" \"a\"}}|{{printf \"%[1]\" \"a\"}}",
+   "out": "%!s(BADINDEX)|%!s(BADINDEX)|%!(NOVERB)"
+  },
+  {
+   "t": "{{ printf \"%*d|%-*d|%.*f|%*s\" 5 1 4 2 2 3.14159 \"x\" \"y\" }}",
+   "tree": "{{printf \"%*d|%-*d|%.*f|%*s\" 5 1 4 2 2 3.14159 \"x\" \"y\"}}",
+   "out": "    1|2   |3.14|%!(BADWIDTH)y"
+  },
+  {
+   "t": "{{ printf \"%!|%z|%\" 1 }}",
+   "tree": "{{printf \"%!|%z|%\" 1}}",
+   "out": "%!!(int=1)|%!z(MISSING)|%!(NOVERB)"
+  },
+  {
+   "t": "{{ printf \"%d %d\" 1 }}",
+   "tree": "{{printf \"%d %d\" 1}}",
+   "out": "1 %!d(MISSING)"
+  },
+  {
+   "t": "{{ printf \"%v %d %s\" .Group .Match .Match }}",
+   "tree": "{{printf \"%v %d %s\" .Group .Match .Match}}",
+   "out": "map[0:ip-10-95-12-8.example. 1: 2:95 3:12 4:8 b:95 c:12 d:8] [%!d(string=ip-10-95-12-8.example.) %!d(string=) %!d(string=95) %!d(string=12) %!d(string=8)] [ip-10-95-12-8.example.  95 12 8]"
+  },
+  {
+   "t": "{{ printf \"%v %v\" .Var .Var.l }}",
+   "tree": "{{printf \"%v %v\" .Var .Var.l}}",
+   "out": "map[b:true f:3.5 l:[x y] n:\u003cnil\u003e s:str ttl:60] [x y]"
+  },
+  {
+   "t": "{{ printf \"%v\" .Message.Answer }}",
+   "tree": "{{printf \"%v\" .Message.Answer}}",
+   "out": "[a.example.\t60\tIN\tA\t192.0.2.1 a.example.\t60\tIN\tAAAA\t2001:db8::1]"
+  },
+  {
+   "t": "{{ printf \"%s\" (index .Message.Answer 0) }}",
+   "tree": "{{printf \"%s\" (index .Message.Answer 0)}}",
+   "out": "a.example.\t60\tIN\tA\t192.0.2.1"
+  },
+  {
+   "t": "{{ printf \"%v\" .Message.MsgHdr }}",
+   "tree": "{{printf \"%v\" .Message.MsgHdr}}",
+   "out": "{4242 false 0 false false true false false false false 0}"
+  },
+  {
+   "t": "{{ printf \"%+v\" .Message.MsgHdr }}",
+   "tree": "{{printf \"%+v\" .Message.MsgHdr}}",
+   "out": "{Id:4242 Response:false Opcode:0 Authoritative:false Truncated:false RecursionDesired:true RecursionAvailable:false Zero:false AuthenticatedData:false CheckingDisabled:false Rcode:0}"
+  },
+  {
+   "t": "{{ printf \"%v\" (index .Message.Answer 0).Hdr }}",
+   "tree": "{{printf \"%v\" (index .Message.Answer 0).Hdr}}",
+   "out": "{a.example. 1 1 60 4}"
+  },
+  {
+   "t": "{{ printf \"%#v %#v %#v %#v %#v\" 1 \"s\" .Message.Id 1.5 true }}",
+   "tree": "{{printf \"%#v %#v %#v %#v %#v\" 1 \"s\" .Message.Id 1.5 true}}",
+   "out": "1 \"s\" 0x1092 1.5 true"
+  },
+  {
+   "t": "{{ printf \"%#v\" .Match }}",
+   "tree": "{{printf \"%#v\" .Match}}",
+   "out": "[]string{\"ip-10-95-12-8.example.\", \"\", \"95\", \"12\", \"8\"}"
+  },
+  {
+   "t": "{{ printf \"%#v\" .Group }}",
+   "tree": "{{printf \"%#v\" .Group}}",
+   "out": "map[string]string{\"0\":\"ip-10-95-12-8.example.\", \"1\":\"\", \"2\":\"95\", \"3\":\"12\", \"4\":\"8\", \"b\":\"95\", \"c\":\"12\", \"d\":\"8\"}"
+  },
+  {
+   "t": "{{ printf \"%t %t\" 1 true }}",
+   "tree": "{{printf \"%t %t\" 1 true}}",
+   "out": "%!t(int=1) true"
+  },
+  {
+   "t": "{{ printf \"%5t|%-7v|%07.2f|%+.3e|% .2f|%+d|% d\" true 1 -1.5 1234.5 2.0 0 -3 }}",
+   "tree": "{{printf \"%5t|%-7v|%07.2f|%+.3e|% .2f|%+d|% d\" true 1 -1.5 1234.5 2.0 0 -3}}",
+   "out": " true|1      |-001.50|+1.234e+03| 2.00|+0|-3"
+  },
+  {
+   "t": "{{ printf \"%x %X %o %O %b\" -255 255 -8 8 -5 }}",
+   "tree": "{{printf \"%x %X %o %O %b\" -255 255 -8 8 -5}}",
+   "out": "-ff FF -10 0o10 -101"
+  },
+  {
+   "t": "{{ printf \"%08b|%-8x|%#08x|%.5d|%8.5d|%.0d\" 5 255 255 42 -42 0 }}",
+   "tree": "{{printf \"%08b|%-8x|%#08x|%.5d|%8.5d|%.0d\" 5 255 255 42 -42 0}}",
+   "out": "00000101|ff      |0x000000ff|00042|  -00042|"
+  },
+  {
+   "t": "{{ printf \"%g %g %g %g %g\" 0.0 1e6 1e-5 123456.0 1234567.0 }}",
+   "tree": "{{printf \"%g %g %g %g %g\" 0.0 1e6 1e-5 123456.0 1234567.0}}",
+   "out": "0 1e+06 1e-05 123456 1.234567e+06"
+  },
+  {
+   "t": "{{ printf \"%f %F %.2f %e %.0e %#g %#.3g\" 1.0 2.5 0.125 0.0 15.5 1.0 2.0 }}",
+   "tree": "{{printf \"%f %F %.2f %e %.0e %#g %#.3g\" 1.0 2.5 0.125 0.0 15.5 1.0 2.0}}",
+   "out": "1.000000 2.500000 0.12 0.000000e+00 2e+01 1.00000 2.00"
+  },
+  {
+   "t": "{{ printf \"%x %X %.2x %b\" 1.5 -0.25 3.0 1.0 }}",
+   "tree": "{{printf \"%x %X %.2x %b\" 1.5 -0.25 3.0 1.0}}",
+   "out": "0x1.8p+00 -0X1P-02 0x1.80p+01 4503599627370496p-52"
+  },
+  {
+   "t": "{{ printf \"%v %.2f %e\" 1i 1+2i 3.0i }}",
+   "tree": "{{printf \"%v %.2f %e\" 1i 1+2i 3.0i}}",
+   "out": "(0+1i) (1.00+2.00i) (0.000000e+00+3.000000e+00i)"
+  },
+  {
+   "t": "{{ printf \"%s %d\" true 1.5 }}",
+   "tree": "{{printf \"%s %d\" true 1.5}}",
+   "out": "%!s(bool=true) %!d(float64=1.5)"
+  },
+  {
+   "t": "{{ printf \"%s\" 42 }}|{{ printf \"%c|%q\" -1 -1 }}",
+   "tree": "{{printf \"%s\" 42}}|{{printf \"%c|%q\" -1 -1}}",
+   "out": "%!s(int=42)|�|'�'"
+  },
+  {
+   "t": "{{ printf \"%x\" .Message.Id }} {{ printf \"%v\" .Var.l }} {{ printf \"%d\" .Var.l }}",
+   "tree": "{{printf \"%x\" .Message.Id}} {{printf \"%v\" .Var.l}} {{printf \"%d\" .Var.l}}",
+   "out": "1092 [x y] [%!d(string=x) %!d(string=y)]"
+  },
+  {
+   "t": "{{ printf \"%s\" nil }}|{{ printf \"%v\" nil }}|{{ printf \"%T\" nil }}|{{ printf \"%d\" .Var.n }}",
+   "tree": "{{printf \"%s\" nil}}|{{printf \"%v\" nil}}|{{printf \"%T\" nil}}|{{printf \"%d\" .Var.n}}",
+   "out": "%!s(\u003cnil\u003e)|\u003cnil\u003e|\u003cnil\u003e|%!d(\u003cnil\u003e)"
+  },
+  {
+   "t": "{{ printf \"%v %s\" (index .Message.Answer 0).A (index .Message.Answer 0).A }}",
+   "tree": "{{printf \"%v %s\" (index .Message.Answer 0).A (index .Message.Answer 0).A}}",
+   "out": "192.0.2.1 192.0.2.1"
+  },
+  {
+   "t": "{{ printf \"%d %x\" (index .Message.Answer 0).A (index .Message.Answer 0).A }}",
+   "tree": "{{printf \"%d %x\" (index .Message.Answer 0).A (index .Message.Answer 0).A}}",
+   "out": "[192 0 2 1] 3139322e302e322e31"
+  },
+  {
+   "t": "{{ printf \"%6.3v|%-10q|%10s\" \"abcdef\" \"x\" .Question }}",
+   "tree": "{{printf \"%6.3v|%-10q|%10s\" \"abcdef\" \"x\" .Question}}",
+   "out": "   abc|\"x\"       |;Ip-10-95-12-8.example.\tIN\t A"
+  },
+  {
+   "t": "{{ printf \"%03s|%-05d|%+05d|%x\" \"a\" 3 3 \"\" }}",
+   "tree": "{{printf \"%03s|%-05d|%+05d|%x\" \"a\" 3 3 \"\"}}",
+   "out": "00a|3    |+0003|"
+  },
+  {
+   "t": "{{ printf 1 }}",
+   "tree": "{{printf 1}}",
+   "err": "template: answer:1:10: executing \"answer\" at \u003c1\u003e: expected string; found 1"
+  },
+  {
+   "t": "{{ printf .Name }}",
+   "tree": "{{printf .Name}}",
+   "out": "ip-10-95-12-8.example."
+  },
+  {
+   "t": "{{ printf .Message.Id }}",
+   "tree": "{{printf .Message.Id}}",
+   "err": "template: answer:1:18: executing \"answer\" at \u003c.Message.Id\u003e: wrong type for value; expected string; got uint16"
+  },
+  {
+   "t": "{{ printf }}",
+   "tree": "{{printf}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cprintf\u003e: wrong number of args for printf: want at least 1 got 0"
+  },
+  {
+   "t": "{{ printf \"%s\" .Var.l }}",
+   "tree": "{{printf \"%s\" .Var.l}}",
+   "out": "[x y]"
+  },
+  {
+   "t": "{{ printf \"%v %v %v\" (1.0) 2.5e-7 1e100 }}",
+   "tree": "{{printf \"%v %v %v\" (1.0) 2.5e-7 1e100}}",
+   "out": "1 2.5e-07 1e+100"
+  },
+  {
+   "t": "{{ printf \"%.3s|%.10s|%.0s\" \"héllo\" \"x\" \"y\" }}",
+   "tree": "{{printf \"%.3s|%.10s|%.0s\" \"héllo\" \"x\" \"y\"}}",
+   "out": "hél|x|"
+  },
+  {
+   "t": "{{ printf \"%5.1f%%\" 99.44 }}",
+   "tree": "{{printf \"%5.1f%%\" 99.44}}",
+   "out": " 99.4%"
+  },
+  {
+   "t": "{{ printf \"%v\" .Message.Extra }}",
+   "tree": "{{printf \"%v\" .Message.Extra}}",
+   "out": "[t.example.\t60\tIN\tTXT\t\"a b\" \"c\\\"d\" \"\\195\\169\" m.example.\t60\tIN\tMX\t10 mail.example. _s._tcp.example.\t60\tIN\tSRV\t1 2 53 srv.example. c.example.\t60\tIN\tCNAME\ta.example. p.example.\t60\tIN\tPTR\ta.example. d.example.\t60\tIN\tDNAME\ta.example. \n;; OPT PSEUDOSECTION:\n; EDNS: version 0; flags: do; udp: 4096\n; NSID: 6b65726e  (k)(e)(r)(n)\n; SUBNET: 192.0.2.0/24/0\n; COOKIE: 0102030405060708]"
+  },
+  {
+   "t": "{{ printf \"%s\" .Message.IsEdns0 }}",
+   "tree": "{{printf \"%s\" .Message.IsEdns0}}",
+   "out": "\n;; OPT PSEUDOSECTION:\n; EDNS: version 0; flags: do; udp: 4096\n; NSID: 6b65726e  (k)(e)(r)(n)\n; SUBNET: 192.0.2.0/24/0\n; COOKIE: 0102030405060708"
+  },
+  {
+   "t": "{{ .Message.Id }} {{ .Message.Opcode }} {{ .Message.Rcode }} {{ .Message.Response }} {{ .Message.Authoritative }} {{ .Message.Truncated }} {{ .Message.RecursionAvailable }} {{ .Message.Zero }} {{ .Message.AuthenticatedData }} {{ .Message.CheckingDisabled }} {{ .Message.Compress }}",
+   "tree": "{{.Message.Id}} {{.Message.Opcode}} {{.Message.Rcode}} {{.Message.Response}} {{.Message.Authoritative}} {{.Message.Truncated}} {{.Message.RecursionAvailable}} {{.Message.Zero}} {{.Message.AuthenticatedData}} {{.Message.CheckingDisabled}} {{.Message.Compress}}",
+   "out": "4242 0 0 false false false false false false false false"
+  },
+  {
+   "t": "{{ .Message.MsgHdr }}",
+   "tree": "{{.Message.MsgHdr}}",
+   "out": ";; opcode: QUERY, status: NOERROR, id: 4242\n;; flags: rd;"
+  },
+  {
+   "t": "{{ .Message.MsgHdr.Id }} {{ .Message.MsgHdr.String }}",
+   "tree": "{{.Message.MsgHdr.Id}} {{.Message.MsgHdr.String}}",
+   "out": "4242 ;; opcode: QUERY, status: NOERROR, id: 4242\n;; flags: rd;"
+  },
+  {
+   "t": "{{ .Message }}",
+   "tree": "{{.Message}}",
+   "out": ";; opcode: QUERY, status: NOERROR, id: 4242\n;; flags: rd; QUERY: 1, ANSWER: 2, AUTHORITY: 2, ADDITIONAL: 7\n\n;; OPT PSEUDOSECTION:\n; EDNS: version 0; flags: do; udp: 4096\n; NSID: 6b65726e  (k)(e)(r)(n)\n; SUBNET: 192.0.2.0/24/0\n; COOKIE: 0102030405060708\n\n;; QUESTION SECTION:\n;Ip-10-95-12-8.example.\tIN\t A\n\n;; ANSWER SECTION:\na.example.\t60\tIN\tA\t192.0.2.1\na.example.\t60\tIN\tAAAA\t2001:db8::1\n\n;; AUTHORITY SECTION:\nexample.\t300\tIN\tSOA\tns.example. hostmaster.example. 1 7200 3600 1209600 300\nexample.\t300\tIN\tNS\tns.example.\n\n;; ADDITIONAL SECTION:\nt.example.\t60\tIN\tTXT\t\"a b\" \"c\\\"d\" \"\\195\\169\"\nm.example.\t60\tIN\tMX\t10 mail.example.\n_s._tcp.example.\t60\tIN\tSRV\t1 2 53 srv.example.\nc.example.\t60\tIN\tCNAME\ta.example.\np.example.\t60\tIN\tPTR\ta.example.\nd.example.\t60\tIN\tDNAME\ta.example.\n"
+  },
+  {
+   "t": "{{ .Message.String }}",
+   "tree": "{{.Message.String}}",
+   "out": ";; opcode: QUERY, status: NOERROR, id: 4242\n;; flags: rd; QUERY: 1, ANSWER: 2, AUTHORITY: 2, ADDITIONAL: 7\n\n;; OPT PSEUDOSECTION:\n; EDNS: version 0; flags: do; udp: 4096\n; NSID: 6b65726e  (k)(e)(r)(n)\n; SUBNET: 192.0.2.0/24/0\n; COOKIE: 0102030405060708\n\n;; QUESTION SECTION:\n;Ip-10-95-12-8.example.\tIN\t A\n\n;; ANSWER SECTION:\na.example.\t60\tIN\tA\t192.0.2.1\na.example.\t60\tIN\tAAAA\t2001:db8::1\n\n;; AUTHORITY SECTION:\nexample.\t300\tIN\tSOA\tns.example. hostmaster.example. 1 7200 3600 1209600 300\nexample.\t300\tIN\tNS\tns.example.\n\n;; ADDITIONAL SECTION:\nt.example.\t60\tIN\tTXT\t\"a b\" \"c\\\"d\" \"\\195\\169\"\nm.example.\t60\tIN\tMX\t10 mail.example.\n_s._tcp.example.\t60\tIN\tSRV\t1 2 53 srv.example.\nc.example.\t60\tIN\tCNAME\ta.example.\np.example.\t60\tIN\tPTR\ta.example.\nd.example.\t60\tIN\tDNAME\ta.example.\n"
+  },
+  {
+   "t": "{{ .Message.Len }}",
+   "tree": "{{.Message.Len}}",
+   "out": "463"
+  },
+  {
+   "t": "{{ .Message.Question }} {{ len .Message.Question }}",
+   "tree": "{{.Message.Question}} {{len .Message.Question}}",
+   "out": "[{Ip-10-95-12-8.example. 1 1}] 1"
+  },
+  {
+   "t": "{{ index .Message.Question 0 }}",
+   "tree": "{{index .Message.Question 0}}",
+   "out": ";Ip-10-95-12-8.example.\tIN\t A"
+  },
+  {
+   "t": "{{ (index .Message.Question 0).String }} {{ (index .Message.Question 0).Qclass }}",
+   "tree": "{{(index .Message.Question 0).String}} {{(index .Message.Question 0).Qclass}}",
+   "out": ";Ip-10-95-12-8.example.\tIN\t A 1"
+  },
+  {
+   "t": "{{ .Question.String }} {{ .Question.Name }} {{ .Question.Qclass }}",
+   "tree": "{{.Question.String}} {{.Question.Name}} {{.Question.Qclass}}",
+   "out": ";Ip-10-95-12-8.example.\tIN\t A Ip-10-95-12-8.example. 1"
+  },
+  {
+   "t": "{{ .Message.Answer }}",
+   "tree": "{{.Message.Answer}}",
+   "out": "[a.example.\t60\tIN\tA\t192.0.2.1 a.example.\t60\tIN\tAAAA\t2001:db8::1]"
+  },
+  {
+   "t": "{{ .Message.Ns }}",
+   "tree": "{{.Message.Ns}}",
+   "out": "[example.\t300\tIN\tSOA\tns.example. hostmaster.example. 1 7200 3600 1209600 300 example.\t300\tIN\tNS\tns.example.]"
+  },
+  {
+   "t": "{{ .Message.Extra }}",
+   "tree": "{{.Message.Extra}}",
+   "out": "[t.example.\t60\tIN\tTXT\t\"a b\" \"c\\\"d\" \"\\195\\169\" m.example.\t60\tIN\tMX\t10 mail.example. _s._tcp.example.\t60\tIN\tSRV\t1 2 53 srv.example. c.example.\t60\tIN\tCNAME\ta.example. p.example.\t60\tIN\tPTR\ta.example. d.example.\t60\tIN\tDNAME\ta.example. \n;; OPT PSEUDOSECTION:\n; EDNS: version 0; flags: do; udp: 4096\n; NSID: 6b65726e  (k)(e)(r)(n)\n; SUBNET: 192.0.2.0/24/0\n; COOKIE: 0102030405060708]"
+  },
+  {
+   "t": "{{ range .Message.Answer }}{{ .Hdr.Name }}|{{ .Hdr.Rrtype }}|{{ .Hdr.Class }}|{{ .Hdr.Ttl }}|{{ .Hdr.Rdlength }}|{{ .Hdr }}|{{ .Header.Name }}|{{ .Header }}|{{ .String }}{{ \"\\n\" }}{{ end }}",
+   "tree": "{{range .Message.Answer}}{{.Hdr.Name}}|{{.Hdr.Rrtype}}|{{.Hdr.Class}}|{{.Hdr.Ttl}}|{{.Hdr.Rdlength}}|{{.Hdr}}|{{.Header.Name}}|{{.Header}}|{{.String}}{{\"\\n\"}}{{end}}",
+   "out": "a.example.|1|1|60|4|a.example.\t60\tIN\tA\t|a.example.|a.example.\t60\tIN\tA\t|a.example.\t60\tIN\tA\t192.0.2.1\na.example.|28|1|60|16|a.example.\t60\tIN\tAAAA\t|a.example.|a.example.\t60\tIN\tAAAA\t|a.example.\t60\tIN\tAAAA\t2001:db8::1\n"
+  },
+  {
+   "t": "{{ with index .Message.Answer 0 }}{{ .A }} {{ .A.String }} {{ len .A }} {{ index .A 0 }} {{ .A.To4 }} {{ len .A.To16 }}{{ end }}",
+   "tree": "{{with index .Message.Answer 0}}{{.A}} {{.A.String}} {{len .A}} {{index .A 0}} {{.A.To4}} {{len .A.To16}}{{end}}",
+   "out": "192.0.2.1 192.0.2.1 4 192 192.0.2.1 16"
+  },
+  {
+   "t": "{{ with index .Message.Answer 1 }}{{ .AAAA }} {{ len .AAAA }} {{ .AAAA.To4 }} {{ .AAAA.To4 | len }}{{ end }}",
+   "tree": "{{with index .Message.Answer 1}}{{.AAAA}} {{len .AAAA}} {{.AAAA.To4}} {{.AAAA.To4 | len}}{{end}}",
+   "out": "2001:db8::1 16 \u003cnil\u003e 0"
+  },
+  {
+   "t": "{{ with index .Message.Ns 0 }}{{ .Ns }} {{ .Mbox }} {{ .Serial }} {{ .Refresh }} {{ .Retry }} {{ .Expire }} {{ .Minttl }} {{ printf \"%T\" .Serial }}{{ end }}",
+   "tree": "{{with index .Message.Ns 0}}{{.Ns}} {{.Mbox}} {{.Serial}} {{.Refresh}} {{.Retry}} {{.Expire}} {{.Minttl}} {{printf \"%T\" .Serial}}{{end}}",
+   "out": "ns.example. hostmaster.example. 1 7200 3600 1209600 300 uint32"
+  },
+  {
+   "t": "{{ with index .Message.Ns 1 }}{{ .Ns }} {{ . }}{{ end }}",
+   "tree": "{{with index .Message.Ns 1}}{{.Ns}} {{.}}{{end}}",
+   "out": "ns.example. example.\t300\tIN\tNS\tns.example."
+  },
+  {
+   "t": "{{ with index .Message.Extra 0 }}{{ .Txt }} {{ len .Txt }} {{ index .Txt 1 }} {{ . }}{{ end }}",
+   "tree": "{{with index .Message.Extra 0}}{{.Txt}} {{len .Txt}} {{index .Txt 1}} {{.}}{{end}}",
+   "out": "[a b c\\\"d \\195\\169] 3 c\\\"d t.example.\t60\tIN\tTXT\t\"a b\" \"c\\\"d\" \"\\195\\169\""
+  },
+  {
+   "t": "{{ with index .Message.Extra 1 }}{{ .Preference }} {{ .Mx }} {{ . }}{{ end }}",
+   "tree": "{{with index .Message.Extra 1}}{{.Preference}} {{.Mx}} {{.}}{{end}}",
+   "out": "10 mail.example. m.example.\t60\tIN\tMX\t10 mail.example."
+  },
+  {
+   "t": "{{ with index .Message.Extra 2 }}{{ .Priority }} {{ .Weight }} {{ .Port }} {{ .Target }} {{ . }}{{ end }}",
+   "tree": "{{with index .Message.Extra 2}}{{.Priority}} {{.Weight}} {{.Port}} {{.Target}} {{.}}{{end}}",
+   "out": "1 2 53 srv.example. _s._tcp.example.\t60\tIN\tSRV\t1 2 53 srv.example."
+  },
+  {
+   "t": "{{ with index .Message.Extra 3 }}{{ .Target }} {{ . }}{{ end }}|{{ with index .Message.Extra 4 }}{{ .Ptr }} {{ . }}{{ end }}|{{ with index .Message.Extra 5 }}{{ .Target }} {{ . }}{{ end }}",
+   "tree": "{{with index .Message.Extra 3}}{{.Target}} {{.}}{{end}}|{{with index .Message.Extra 4}}{{.Ptr}} {{.}}{{end}}|{{with index .Message.Extra 5}}{{.Target}} {{.}}{{end}}",
+   "out": "a.example. c.example.\t60\tIN\tCNAME\ta.example.|a.example. p.example.\t60\tIN\tPTR\ta.example.|a.example. d.example.\t60\tIN\tDNAME\ta.example."
+  },
+  {
+   "t": "{{ with index .Message.Extra 0 }}{{ .Foo }}{{ end }}",
+   "tree": "{{with index .Message.Extra 0}}{{.Foo}}{{end}}",
+   "err": "template: answer:1:36: executing \"answer\" at \u003c.Foo\u003e: can't evaluate field Foo in type dns.RR"
+  },
+  {
+   "t": "{{ with index .Message.Answer 0 }}{{ .Hdr.Foo }}{{ end }}",
+   "tree": "{{with index .Message.Answer 0}}{{.Hdr.Foo}}{{end}}",
+   "err": "template: answer:1:41: executing \"answer\" at \u003c.Hdr.Foo\u003e: can't evaluate field Foo in type dns.RR_Header"
+  },
+  {
+   "t": "{{ (index .Message.Answer 0).Hdr.Name 1 }}",
+   "tree": "{{(index .Message.Answer 0).Hdr.Name 1}}",
+   "err": "template: answer:1:26: executing \"answer\" at \u003c0\u003e: Name has arguments but cannot be invoked as function"
+  },
+  {
+   "t": "{{ .Message.IsEdns0.UDPSize }} {{ .Message.IsEdns0.Do }} {{ .Message.IsEdns0.Co }} {{ .Message.IsEdns0.Version }} {{ .Message.IsEdns0.ExtendedRcode }} {{ .Message.IsEdns0.Z }}",
+   "tree": "{{.Message.IsEdns0.UDPSize}} {{.Message.IsEdns0.Do}} {{.Message.IsEdns0.Co}} {{.Message.IsEdns0.Version}} {{.Message.IsEdns0.ExtendedRcode}} {{.Message.IsEdns0.Z}}",
+   "out": "4096 true false 0 0 0"
+  },
+  {
+   "t": "{{ .Message.IsEdns0.Hdr.Name }}|{{ .Message.IsEdns0.Hdr.Class }}|{{ .Message.IsEdns0.Hdr.Ttl }}|{{ .Message.IsEdns0.Hdr.Rdlength }}|{{ .Message.IsEdns0.Hdr }}",
+   "tree": "{{.Message.IsEdns0.Hdr.Name}}|{{.Message.IsEdns0.Hdr.Class}}|{{.Message.IsEdns0.Hdr.Ttl}}|{{.Message.IsEdns0.Hdr.Rdlength}}|{{.Message.IsEdns0.Hdr}}",
+   "out": ".|4096|32768|31|;.\t32768\tCLASS4096\tOPT\t"
+  },
+  {
+   "t": "{{ .Message.IsEdns0 }}",
+   "tree": "{{.Message.IsEdns0}}",
+   "out": "\n;; OPT PSEUDOSECTION:\n; EDNS: version 0; flags: do; udp: 4096\n; NSID: 6b65726e  (k)(e)(r)(n)\n; SUBNET: 192.0.2.0/24/0\n; COOKIE: 0102030405060708"
+  },
+  {
+   "t": "{{ range .Message.IsEdns0.Option }}{{ .Option }} {{ . }} {{ printf \"%T\" . }}|{{ end }}",
+   "tree": "{{range .Message.IsEdns0.Option}}{{.Option}} {{.}} {{printf \"%T\" .}}|{{end}}",
+   "out": "3 6b65726e *dns.EDNS0_NSID|8 192.0.2.0/24/0 *dns.EDNS0_SUBNET|10 0102030405060708 *dns.EDNS0_COOKIE|"
+  },
+  {
+   "t": "{{ with index .Message.IsEdns0.Option 0 }}{{ .Code }} {{ .Nsid }}{{ end }}|{{ with index .Message.IsEdns0.Option 1 }}{{ .Code }} {{ .Family }} {{ .SourceNetmask }} {{ .SourceScope }} {{ .Address }} {{ len .Address }}{{ end }}|{{ with index .Message.IsEdns0.Option 2 }}{{ .Cookie }}{{ end }}",
+   "tree": "{{with index .Message.IsEdns0.Option 0}}{{.Code}} {{.Nsid}}{{end}}|{{with index .Message.IsEdns0.Option 1}}{{.Code}} {{.Family}} {{.SourceNetmask}} {{.SourceScope}} {{.Address}} {{len .Address}}{{end}}|{{with index .Message.IsEdns0.Option 2}}{{.Cookie}}{{end}}",
+   "out": "0 6b65726e|0 1 24 0 192.0.2.0 16|0102030405060708"
+  },
+  {
+   "t": "{{ printf \"%v\" .Message.IsEdns0.Option }}",
+   "tree": "{{printf \"%v\" .Message.IsEdns0.Option}}",
+   "out": "[6b65726e 192.0.2.0/24/0 0102030405060708]"
+  },
+  {
+   "t": "{{ .Message.Foo }}",
+   "tree": "{{.Message.Foo}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.Foo\u003e: can't evaluate field Foo in type *dns.Msg"
+  },
+  {
+   "t": "{{ .Message.Answer.Hdr }}",
+   "tree": "{{.Message.Answer.Hdr}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.Answer.Hdr\u003e: can't evaluate field Hdr in type []dns.RR"
+  },
+  {
+   "t": "{{ .Message.Id.Foo }}",
+   "tree": "{{.Message.Id.Foo}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.Id.Foo\u003e: can't evaluate field Foo in type uint16"
+  },
+  {
+   "t": "{{ .Question.Foo }}",
+   "tree": "{{.Question.Foo}}",
+   "err": "template: answer:1:12: executing \"answer\" at \u003c.Question.Foo\u003e: can't evaluate field Foo in type *dns.Question"
+  },
+  {
+   "t": "{{ .md }}",
+   "tree": "{{.md}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c.md\u003e: md is an unexported field of struct type *template.templateData"
+  },
+  {
+   "t": "{{ .Zone \"x\" }}",
+   "tree": "{{.Zone \"x\"}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c.Zone\u003e: Zone has arguments but cannot be invoked as function"
+  },
+  {
+   "t": "{{ .Group.b \"x\" }}",
+   "tree": "{{.Group.b \"x\"}}",
+   "err": "template: answer:1:9: executing \"answer\" at \u003c.Group.b\u003e: b is not a method but has arguments"
+  },
+  {
+   "t": "{{ .Message.Len 1 }}",
+   "tree": "{{.Message.Len 1}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.Len\u003e: wrong number of args for Len: want 0 got 1"
+  },
+  {
+   "t": "{{ .Message.String.Foo }}",
+   "tree": "{{.Message.String.Foo}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.String.Foo\u003e: can't evaluate field Foo in type string"
+  },
+  {
+   "t": "{{ .Message.Question.Name }}",
+   "tree": "{{.Message.Question.Name}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.Question.Name\u003e: can't evaluate field Name in type []dns.Question"
+  },
+  {
+   "t": "{{ .Var.ttl }} {{ .Var.f }} {{ .Var.b }} {{ .Var.l }} {{ .Var.n }} {{ .Var.s }} {{ .Var.zz }}",
+   "tree": "{{.Var.ttl}} {{.Var.f}} {{.Var.b}} {{.Var.l}} {{.Var.n}} {{.Var.s}} {{.Var.zz}}",
+   "out": "60 3.5 true [x y] \u003cno value\u003e str \u003cno value\u003e"
+  },
+  {
+   "t": "{{ printf \"%T %T %T %T %T\" .Var.ttl .Var.f .Var.b .Var.l .Var.n }}",
+   "tree": "{{printf \"%T %T %T %T %T\" .Var.ttl .Var.f .Var.b .Var.l .Var.n}}",
+   "out": "int float64 bool []interface {} \u003cnil\u003e"
+  },
+  {
+   "t": "{{ .Var }}",
+   "tree": "{{.Var}}",
+   "out": "map[b:true f:3.5 l:[x y] n:\u003cnil\u003e s:str ttl:60]"
+  },
+  {
+   "t": "{{ .Var.ttl.x }}",
+   "tree": "{{.Var.ttl.x}}",
+   "err": "template: answer:1:7: executing \"answer\" at \u003c.Var.ttl.x\u003e: can't evaluate field x in type interface {}"
+  },
+  {
+   "t": "{{ .Var.n.x }}",
+   "tree": "{{.Var.n.x}}",
+   "err": "template: answer:1:7: executing \"answer\" at \u003c.Var.n.x\u003e: nil pointer evaluating interface {}.x"
+  },
+  {
+   "t": "{{ .Var.zz.x }}",
+   "tree": "{{.Var.zz.x}}",
+   "out": "\u003cno value\u003e"
+  },
+  {
+   "t": "{{ index .Var.l 0 | printf \"%s!\" }}",
+   "tree": "{{index .Var.l 0 | printf \"%s!\"}}",
+   "out": "x!"
+  },
+  {
+   "t": "{{ (.Var.l) }} {{ .Var.n | print }} {{ (.Var.n) }}",
+   "tree": "{{(.Var.l)}} {{.Var.n | print}} {{(.Var.n)}}",
+   "out": "[x y] \u003cnil\u003e \u003cno value\u003e"
+  },
+  {
+   "t": "{{ $x := .Var.ttl }}{{ printf \"%T\" $x }} {{ eq $x 60 }}",
+   "tree": "{{$x := .Var.ttl}}{{printf \"%T\" $x}} {{eq $x 60}}",
+   "out": "int true"
+  },
+  {
+   "t": "",
+   "tree": "",
+   "out": ""
+  },
+  {
+   "t": "plain text",
+   "tree": "plain text",
+   "out": "plain text"
+  },
+  {
+   "t": "{{/* only a comment */}}",
+   "tree": "",
+   "out": ""
+  },
+  {
+   "t": "{{- /* c */}} x {{/* c */ -}} y",
+   "tree": " x y",
+   "out": " x y"
+  },
+  {
+   "t": "{{ /* c */ }}",
+   "err": "template: answer:1: unexpected \"/\" in command"
+  },
+  {
+   "t": "{{-}}",
+   "err": "template: answer:1: illegal number syntax: \"-\""
+  },
+  {
+   "t": "{{ - }}",
+   "err": "template: answer:1: illegal number syntax: \"-\""
+  },
+  {
+   "t": "{{ .Ñame }}",
+   "tree": "{{.Ñame}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c.Ñame\u003e: can't evaluate field Ñame in type *template.templateData"
+  },
+  {
+   "t": "{{ .Name | printf \"%s\" | len }}",
+   "tree": "{{.Name | printf \"%s\" | len}}",
+   "out": "22"
+  },
+  {
+   "t": "{{ range $k, $v := .Var }}{{ $k }}={{ $v }};{{ end }}",
+   "tree": "{{range $k, $v := .Var}}{{$k}}={{$v}};{{end}}",
+   "out": "b=true;f=3.5;l=[x y];n=\u003cno value\u003e;s=str;ttl=60;"
+  },
+  {
+   "t": "{{ index .Var \"n\" }}|{{ print (index .Var \"n\") }}",
+   "tree": "{{index .Var \"n\"}}|{{print (index .Var \"n\")}}",
+   "out": "\u003cno value\u003e|\u003cnil\u003e"
+  },
+  {
+   "t": "{{ printf \"%s\" (index .Match 9) }}",
+   "tree": "{{printf \"%s\" (index .Match 9)}}",
+   "err": "template: answer:1:16: executing \"answer\" at \u003cindex .Match 9\u003e: error calling index: index out of range: 9"
+  },
+  {
+   "t": "{{ len (index .Message.Answer 0).A }}",
+   "tree": "{{len (index .Message.Answer 0).A}}",
+   "out": "4"
+  },
+  {
+   "t": "{{ template \"later\" }}{{ define \"later\" }}L{{ end }}",
+   "tree": "{{template \"later\"}}",
+   "out": "L"
+  },
+  {
+   "t": "{{ define \"a b\" }}AB{{ end }}{{ define `c` }}C{{ end }}{{ template \"a b\" }}{{ template `c` }}",
+   "tree": "{{template \"a b\"}}{{template \"c\"}}",
+   "out": "ABC"
+  },
+  {
+   "t": "{{ define \"a\" }}{{ define \"b\" }}{{ end }}{{ end }}",
+   "err": "template: answer:1: unexpected \u003cdefine\u003e in command"
+  },
+  {
+   "t": "{{ block \"b\" .Zone }}\u003c{{ . }}\u003e{{ end }}{{ template \"b\" \"x\" }}",
+   "tree": "{{template \"b\" .Zone}}{{template \"b\" \"x\"}}",
+   "out": "\u003cexample.\u003e\u003cx\u003e"
+  },
+  {
+   "t": "{{ range .Match }}{{ continue }}{{ else }}e{{ end }}x",
+   "tree": "{{range .Match}}{{continue}}{{else}}e{{end}}x",
+   "out": "x"
+  },
+  {
+   "t": "{{ $x := \"out\" }}{{ range .Match }}{{ $x := . }}{{ end }}{{ $x }}",
+   "tree": "{{$x := \"out\"}}{{range .Match}}{{$x := .}}{{end}}{{$x}}",
+   "out": "out"
+  },
+  {
+   "t": "{{ $x := 1 }}{{ range $x := .Match }}{{ end }}{{ $x }}",
+   "tree": "{{$x := 1}}{{range $x := .Match}}{{end}}{{$x}}",
+   "out": "1"
+  },
+  {
+   "t": "{{ $x := 1 }}{{ with 2 }}{{ $x = . }}{{ end }}{{ $x }}",
+   "tree": "{{$x := 1}}{{with 2}}{{$x = .}}{{end}}{{$x}}",
+   "out": "2"
+  },
+  {
+   "t": "{{ eq .Var.l .Var.l }}",
+   "tree": "{{eq .Var.l .Var.l}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ceq .Var.l .Var.l\u003e: error calling eq: non-comparable type [x y]: []interface {}"
+  },
+  {
+   "t": "{{ eq .Message.IsEdns0 .Message.IsEdns0 }} {{ eq (index .Message.Answer 0) (index .Message.Answer 1) }}",
+   "tree": "{{eq .Message.IsEdns0 .Message.IsEdns0}} {{eq (index .Message.Answer 0) (index .Message.Answer 1)}}",
+   "out": "true false"
+  },
+  {
+   "t": "{{ lt .Message.IsEdns0 1 }}",
+   "tree": "{{lt .Message.IsEdns0 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003clt .Message.IsEdns0 1\u003e: error calling lt: invalid type for comparison"
+  },
+  {
+   "t": "{{ printf \"%v\" .Message.IsEdns0.Hdr }} {{ printf \"%+v\" .Message.IsEdns0.Hdr }}",
+   "tree": "{{printf \"%v\" .Message.IsEdns0.Hdr}} {{printf \"%+v\" .Message.IsEdns0.Hdr}}",
+   "out": "{. 41 4096 32768 31} {Name:. Rrtype:41 Class:4096 Ttl:32768 Rdlength:31}"
+  },
+  {
+   "t": "{{ .Message.IsEdns0.Option }}",
+   "tree": "{{.Message.IsEdns0.Option}}",
+   "out": "[6b65726e 192.0.2.0/24/0 0102030405060708]"
+  },
+  {
+   "t": "{{ printf \"%x|%10.4v|%-12s|\" .Question .Question .Question.Name }}",
+   "tree": "{{printf \"%x|%10.4v|%-12s|\" .Question .Question .Question.Name}}",
+   "out": "3b49702d31302d39352d31322d382e6578616d706c652e09494e092041|      ;Ip-|Ip-10-95-12-8.example.|"
+  },
+  {
+   "t": "{{ html .Message.Answer }}|{{ urlquery 1 2 }}|{{ js .Var.l }}",
+   "tree": "{{html .Message.Answer}}|{{urlquery 1 2}}|{{js .Var.l}}",
+   "out": "[a.example.\t60\tIN\tA\t192.0.2.1 a.example.\t60\tIN\tAAAA\t2001:db8::1]|1+2|[x y]"
+  },
+  {
+   "t": "{{ printf \"%s %s\" .Message.Id }}",
+   "tree": "{{printf \"%s %s\" .Message.Id}}",
+   "out": "%!s(uint16=4242) %!s(MISSING)"
+  },
+  {
+   "t": "{{ .Message.MsgHdr.Foo }}",
+   "tree": "{{.Message.MsgHdr.Foo}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.MsgHdr.Foo\u003e: can't evaluate field Foo in type dns.MsgHdr"
+  },
+  {
+   "t": "{{ .Message.Opcode.x }}",
+   "tree": "{{.Message.Opcode.x}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.Opcode.x\u003e: can't evaluate field x in type int"
+  },
+  {
+   "t": "{{ call .Message.String }}",
+   "tree": "{{call .Message.String}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ccall .Message.String\u003e: error calling call: non-function .Message.String of type string"
+  },
+  {
+   "t": "{{ .Question.Name | printf \"%q\" }}",
+   "tree": "{{.Question.Name | printf \"%q\"}}",
+   "out": "\"Ip-10-95-12-8.example.\""
+  },
+  {
+   "t": "{{ 1e300 }} {{ 1e-300 }} {{ 0.1 }} {{ 123456789012345678 }} {{ -0 }} {{ -0.0 }} {{ 0x1.8p1 }} {{ 1_0.5 }} {{ 0X1F }} {{ 0B1 }} {{ 0O7 }} {{ 0777 }} {{ 1E3 }}",
+   "tree": "{{1e300}} {{1e-300}} {{0.1}} {{123456789012345678}} {{-0}} {{-0.0}} {{0x1.8p1}} {{1_0.5}} {{0X1F}} {{0B1}} {{0O7}} {{0777}} {{1E3}}",
+   "out": "1e+300 1e-300 0.1 123456789012345678 0 -0 3 10.5 31 1 7 511 1000"
+  },
+  {
+   "t": "{{ printf \"%.20f %.17g %g %v\" 0.1 0.1 1e-320 5e-324 }}",
+   "tree": "{{printf \"%.20f %.17g %g %v\" 0.1 0.1 1e-320 5e-324}}",
+   "out": "0.10000000000000000555 0.10000000000000001 1e-320 5e-324"
+  },
+  {
+   "t": "{{ printf \"%.2f %.2f %.1f %.0f %.0f %.0f %.1f\" 0.125 0.375 0.05 0.5 1.5 2.5 0.25 }}",
+   "tree": "{{printf \"%.2f %.2f %.1f %.0f %.0f %.0f %.1f\" 0.125 0.375 0.05 0.5 1.5 2.5 0.25}}",
+   "out": "0.12 0.38 0.1 0 2 2 0.2"
+  },
+  {
+   "t": "{{ printf \"%e %.3e %.0e %E\" 1e-320 123456789.0 5.5 1e100 }}",
+   "tree": "{{printf \"%e %.3e %.0e %E\" 1e-320 123456789.0 5.5 1e100}}",
+   "out": "9.999889e-321 1.235e+08 6e+00 1.000000E+100"
+  },
+  {
+   "t": "{{ printf \"%5.1q|%08.3e|%+08d|%-08d|% 08d\" \"abc\" 3.0 5 5 5 }}",
+   "tree": "{{printf \"%5.1q|%08.3e|%+08d|%-08d|% 08d\" \"abc\" 3.0 5 5 5}}",
+   "out": "  \"a\"|3.000e+00|+0000005|5       | 0000005"
+  },
+  {
+   "t": "{{ printf \"%#o %#b %#X %#U %#x\" 8 5 255 65 \"hi\" }}",
+   "tree": "{{printf \"%#o %#b %#X %#U %#x\" 8 5 255 65 \"hi\"}}",
+   "out": "010 0b101 0XFF U+0041 'A' 0x6869"
+  },
+  {
+   "t": "{{ printf \"%c%c|%q|%U\" 0x110000 65 0x7f -1 }}",
+   "tree": "{{printf \"%c%c|%q|%U\" 0x110000 65 0x7f -1}}",
+   "out": "�A|'\\x7f'|U+FFFFFFFFFFFFFFFF"
+  },
+  {
+   "t": "{{ printf \"%x %X %#.0e %#x %#g %#.4g\" -1.5 1e10 1.0 1.0 1e6 123.0 }}",
+   "tree": "{{printf \"%x %X %#.0e %#x %#g %#.4g\" -1.5 1e10 1.0 1.0 1e6 123.0}}",
+   "out": "-0x1.8p+00 0X1.2A05F2P+33 1.e+00 0x1.0000p+00 1.00000e+06 123.0"
+  },
+  {
+   "t": "{{ printf \"%6.2v|%.3v|%10.3e|%-10.2f|\" 3.14159 1234.5678 0.00012345 -2.5 }}",
+   "tree": "{{printf \"%6.2v|%.3v|%10.3e|%-10.2f|\" 3.14159 1234.5678 0.00012345 -2.5}}",
+   "out": "   3.1|1.23e+03| 1.234e-04|-2.50     |"
+  },
+  {
+   "t": "{{ printf \"%T %T\" (slice .Match 0 1) (index .Var.l 0) }}",
+   "tree": "{{printf \"%T %T\" (slice .Match 0 1) (index .Var.l 0)}}",
+   "out": "[]string string"
+  },
+  {
+   "t": "{{ print 1.0 2 }}|{{ println nil 1 }}|{{ print \"a\" nil \"b\" }}",
+   "tree": "{{print 1.0 2}}|{{println nil 1}}|{{print \"a\" nil \"b\"}}",
+   "out": "1 2|\u003cnil\u003e 1\n|a\u003cnil\u003eb"
+  },
+  {
+   "t": "{{ printf \"%v\" 1e21 }} {{ 1e21 }} {{ 1e20 }} {{ 123456.0 }} {{ 1234567.0 }} {{ 0.0001 }} {{ 0.00001 }}",
+   "tree": "{{printf \"%v\" 1e21}} {{1e21}} {{1e20}} {{123456.0}} {{1234567.0}} {{0.0001}} {{0.00001}}",
+   "out": "1e+21 1e+21 1e+20 123456 1.234567e+06 0.0001 1e-05"
+  },
+  {
+   "t": "{{ printf \"%.3g|%.10g|%g|%G\" 100.0 1.0 1e-7 1e-7 }}",
+   "tree": "{{printf \"%.3g|%.10g|%g|%G\" 100.0 1.0 1e-7 1e-7}}",
+   "out": "100|1|1e-07|1E-07"
+  },
+  {
+   "t": "{{ printf \"%b %o %x\" 3.5 8 1.0 }}",
+   "tree": "{{printf \"%b %o %x\" 3.5 8 1.0}}",
+   "out": "7881299347898368p-51 10 0x1p+00"
+  },
+  {
+   "t": "{{ printf \"%d|%s|%v\" .Var.l .Var.ttl .Var }}",
+   "tree": "{{printf \"%d|%s|%v\" .Var.l .Var.ttl .Var}}",
+   "out": "[%!d(string=x) %!d(string=y)]|%!s(int=60)|map[b:true f:3.5 l:[x y] n:\u003cnil\u003e s:str ttl:60]"
+  },
+  {
+   "t": "{{ printf \"%v|%d\" .Message.Question .Message.Question }}",
+   "tree": "{{printf \"%v|%d\" .Message.Question .Message.Question}}",
+   "out": "[{Ip-10-95-12-8.example. 1 1}]|[{%!d(string=Ip-10-95-12-8.example.) 1 1}]"
+  },
+  {
+   "t": "{{ printf \"%s\" .Message.Answer }}",
+   "tree": "{{printf \"%s\" .Message.Answer}}",
+   "out": "[a.example.\t60\tIN\tA\t192.0.2.1 a.example.\t60\tIN\tAAAA\t2001:db8::1]"
+  },
+  {
+   "t": "{{ printf \"%q\" .Message.Answer }}",
+   "tree": "{{printf \"%q\" .Message.Answer}}",
+   "out": "[\"a.example.\\t60\\tIN\\tA\\t192.0.2.1\" \"a.example.\\t60\\tIN\\tAAAA\\t2001:db8::1\"]"
+  },
+  {
+   "t": "{{ printf \"%x\" (index .Message.Answer 0).A }} {{ printf \"%v\" (index .Message.Answer 0).Hdr.Name }}",
+   "tree": "{{printf \"%x\" (index .Message.Answer 0).A}} {{printf \"%v\" (index .Message.Answer 0).Hdr.Name}}",
+   "out": "3139322e302e322e31 a.example."
+  },
+  {
+   "t": "{{ printf \"%v\" (index .Message.Answer 0) }}|{{ printf \"%+v\" (index .Message.Answer 0).Hdr }}",
+   "tree": "{{printf \"%v\" (index .Message.Answer 0)}}|{{printf \"%+v\" (index .Message.Answer 0).Hdr}}",
+   "out": "a.example.\t60\tIN\tA\t192.0.2.1|{Name:a.example. Rrtype:1 Class:1 Ttl:60 Rdlength:4}"
+  },
+  {
+   "t": "{{ printf \"%#v\" (index .Message.Answer 0).Hdr }}",
+   "tree": "{{printf \"%#v\" (index .Message.Answer 0).Hdr}}",
+   "out": "dns.RR_Header{Name:\"a.example.\", Rrtype:0x1, Class:0x1, Ttl:0x3c, Rdlength:0x4}"
+  },
+  {
+   "t": "{{ slice (slice .Match 0 2) 0 4 }}",
+   "tree": "{{slice (slice .Match 0 2) 0 4}}",
+   "out": "[ip-10-95-12-8.example.  95 12]"
+  },
+  {
+   "t": "{{ index (slice .Match 1 2) 0 }}",
+   "tree": "{{index (slice .Match 1 2) 0}}",
+   "out": ""
+  },
+  {
+   "t": "{{ slice .Var.l 1 }} {{ printf \"%T\" (slice .Var.l 1) }}",
+   "tree": "{{slice .Var.l 1}} {{printf \"%T\" (slice .Var.l 1)}}",
+   "out": "[y] []interface {}"
+  },
+  {
+   "t": "{{ with $x := index .Match 2 }}{{ $x }}{{ end }}{{ if $y := 0 }}{{ else }}{{ $y }}{{ end }}",
+   "tree": "{{with $x := index .Match 2}}{{$x}}{{end}}{{if $y := 0}}{{else}}{{$y}}{{end}}",
+   "out": "950"
+  },
+  {
+   "t": "{{ range $i, $c := .Var.l }}{{ $i }}{{ $c }}{{ end }}",
+   "tree": "{{range $i, $c := .Var.l}}{{$i}}{{$c}}{{end}}",
+   "out": "0x1y"
+  },
+  {
+   "t": "{{ len .Message.IsEdns0.Option }} {{ index .Message.IsEdns0.Option 0 }}",
+   "tree": "{{len .Message.IsEdns0.Option}} {{index .Message.IsEdns0.Option 0}}",
+   "out": "3 6b65726e"
+  },
+  {
+   "t": "{{ (index .Message.IsEdns0.Option 1).Address.To4 }}",
+   "tree": "{{(index .Message.IsEdns0.Option 1).Address.To4}}",
+   "out": "192.0.2.0"
+  },
+  {
+   "t": "{{ .Message.IsEdns0.Option.Foo }}",
+   "tree": "{{.Message.IsEdns0.Option.Foo}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.IsEdns0.Option.Foo\u003e: can't evaluate field Foo in type []dns.EDNS0"
+  },
+  {
+   "t": "{{ and .Message.IsEdns0 .Message.Id }} {{ or .Message.Answer 1 }}",
+   "tree": "{{and .Message.IsEdns0 .Message.Id}} {{or .Message.Answer 1}}",
+   "out": "4242 [a.example.\t60\tIN\tA\t192.0.2.1 a.example.\t60\tIN\tAAAA\t2001:db8::1]"
+  },
+  {
+   "t": "{{ not .Message.IsEdns0 }} {{ not .Var.l }} {{ not .Var }}",
+   "tree": "{{not .Message.IsEdns0}} {{not .Var.l}} {{not .Var}}",
+   "out": "false false false"
+  },
+  {
+   "t": "{{ nil }}",
+   "tree": "{{nil}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cnil\u003e: nil is not a command"
+  },
+  {
+   "t": "{{ . 1 }}",
+   "tree": "{{. 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c.\u003e: can't give argument to non-function ."
+  },
+  {
+   "t": "{{ (1) 2 }}",
+   "tree": "{{(1) 2}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c(1) 2\u003e: can't give argument to non-function 1"
+  },
+  {
+   "t": "{{ 1 2 }}",
+   "tree": "{{1 2}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003c1\u003e: can't give argument to non-function 1"
+  },
+  {
+   "t": "{{ true 1 }}",
+   "tree": "{{true 1}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003ctrue\u003e: can't give argument to non-function true"
+  },
+  {
+   "t": "{{ .Name | \"x\" }}",
+   "err": "template: answer:1: non executable command in pipeline stage 2"
+  },
+  {
+   "t": "{{ index .Match 9 | printf \"%s\" }}",
+   "tree": "{{index .Match 9 | printf \"%s\"}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cindex .Match 9\u003e: error calling index: index out of range: 9"
+  },
+  {
+   "t": "x\n {{ if true }}\n  {{ index .Match 9 }}{{ end }}",
+   "tree": "x\n {{if true}}\n  {{index .Match 9}}{{end}}",
+   "err": "template: answer:3:5: executing \"answer\" at \u003cindex .Match 9\u003e: error calling index: index out of range: 9"
+  },
+  {
+   "t": "{{ with .Match }}\n{{ index . 9 }}{{ end }}",
+   "tree": "{{with .Match}}\n{{index . 9}}{{end}}",
+   "err": "template: answer:2:3: executing \"answer\" at \u003cindex . 9\u003e: error calling index: index out of range: 9"
+  },
+  {
+   "t": "{{ .Message.IsEdns0 }}",
+   "plain": true,
+   "tree": "{{.Message.IsEdns0}}",
+   "out": "\u003cnil\u003e"
+  },
+  {
+   "t": "{{ .Message.IsEdns0.UDPSize }}",
+   "plain": true,
+   "tree": "{{.Message.IsEdns0.UDPSize}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.IsEdns0.UDPSize\u003e: error calling UDPSize: runtime error: invalid memory address or nil pointer dereference"
+  },
+  {
+   "t": "{{ .Message.IsEdns0.Hdr }}",
+   "plain": true,
+   "tree": "{{.Message.IsEdns0.Hdr}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.IsEdns0.Hdr\u003e: nil pointer evaluating *dns.OPT.Hdr"
+  },
+  {
+   "t": "{{ .Message.IsEdns0.Foo }}",
+   "plain": true,
+   "tree": "{{.Message.IsEdns0.Foo}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.IsEdns0.Foo\u003e: can't evaluate field Foo in type *dns.OPT"
+  },
+  {
+   "t": "{{ .Message.IsEdns0.String }}",
+   "plain": true,
+   "tree": "{{.Message.IsEdns0.String}}",
+   "err": "template: answer:1:11: executing \"answer\" at \u003c.Message.IsEdns0.String\u003e: error calling String: runtime error: invalid memory address or nil pointer dereference"
+  },
+  {
+   "t": "{{ with .Message.IsEdns0 }}x{{ else }}noedns{{ end }}",
+   "plain": true,
+   "tree": "{{with .Message.IsEdns0}}x{{else}}noedns{{end}}",
+   "out": "noedns"
+  },
+  {
+   "t": "{{ if .Message.IsEdns0 }}x{{ else }}noedns{{ end }}",
+   "plain": true,
+   "tree": "{{if .Message.IsEdns0}}x{{else}}noedns{{end}}",
+   "out": "noedns"
+  },
+  {
+   "t": "{{ printf \"%v %s %d\" .Message.IsEdns0 .Message.IsEdns0 .Message.IsEdns0 }}",
+   "plain": true,
+   "tree": "{{printf \"%v %s %d\" .Message.IsEdns0 .Message.IsEdns0 .Message.IsEdns0}}",
+   "out": "\u003cnil\u003e \u003cnil\u003e 0"
+  },
+  {
+   "t": "{{ eq .Message.IsEdns0 nil }}",
+   "plain": true,
+   "tree": "{{eq .Message.IsEdns0 nil}}",
+   "out": "true"
+  },
+  {
+   "t": "{{ .Var }} {{ .Var.x }} {{ len .Var }} {{ index .Var \"x\" }}",
+   "plain": true,
+   "tree": "{{.Var}} {{.Var.x}} {{len .Var}} {{index .Var \"x\"}}",
+   "out": "map[] \u003cno value\u003e 0 \u003cno value\u003e"
+  },
+  {
+   "t": "{{ .Meta \"foo\" }}|",
+   "plain": true,
+   "tree": "{{.Meta \"foo\"}}|",
+   "out": "|"
+  },
+  {
+   "t": "{{ .Message }}",
+   "plain": true,
+   "tree": "{{.Message}}",
+   "out": ";; opcode: QUERY, status: NOERROR, id: 4242\n;; flags: rd; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 0\n\n;; QUESTION SECTION:\n;Ip-10-95-12-8.example.\tIN\t A\n"
+  },
+  {
+   "t": "{{ .Message.Len }}",
+   "plain": true,
+   "tree": "{{.Message.Len}}",
+   "out": "39"
+  },
+  {
+   "t": "{{ .Message.Answer }} {{ len .Message.Answer }} {{ .Message.Extra }}",
+   "plain": true,
+   "tree": "{{.Message.Answer}} {{len .Message.Answer}} {{.Message.Extra}}",
+   "out": "[] 0 []"
+  },
+  {
+   "t": "{{ range .Message.Answer }}x{{ else }}no answers{{ end }}",
+   "plain": true,
+   "tree": "{{range .Message.Answer}}x{{else}}no answers{{end}}",
+   "out": "no answers"
+  },
+  {
+   "t": "{{ index .Message.Answer 0 }}",
+   "plain": true,
+   "tree": "{{index .Message.Answer 0}}",
+   "err": "template: answer:1:3: executing \"answer\" at \u003cindex .Message.Answer 0\u003e: error calling index: reflect: slice index out of range"
+  },
+  {
+   "t": "{{ printf \"%v %#v\" .Message.Answer .Message.Answer }}",
+   "plain": true,
+   "tree": "{{printf \"%v %#v\" .Message.Answer .Message.Answer}}",
+   "out": "[] []dns.RR(nil)"
+  },
+  {
+   "t": "{{ printf \"%v\" .Var }} {{ printf \"%#v\" .Var }}",
+   "plain": true,
+   "tree": "{{printf \"%v\" .Var}} {{printf \"%#v\" .Var}}",
+   "out": "map[] map[string]interface {}(nil)"
+  }
+ ],
+ "full": "1092010000010002000200070d49702d31302d39352d31322d38076578616d706c6500000100010161076578616d706c6500000100010000003c0004c00002010161076578616d706c6500001c00010000003c001020010db8000000000000000000000001076578616d706c6500000600010000012c0034026e73076578616d706c65000a686f73746d6173746572076578616d706c65000000000100001c2000000e10001275000000012c076578616d706c6500000200010000012c000c026e73076578616d706c65000174076578616d706c6500001000010000003c000b036120620363226402c3a9016d076578616d706c6500000f00010000003c0010000a046d61696c076578616d706c6500025f73045f746370076578616d706c6500002100010000003c001300010002003503737276076578616d706c65000163076578616d706c6500000500010000003c000b0161076578616d706c65000170076578616d706c6500000c00010000003c000b0161076578616d706c65000164076578616d706c6500002700010000003c000b0161076578616d706c6500000029100000008000001f000300046b65726e0008000700011800c00002000a00080102030405060708",
+ "plain": "1092010000010000000000000d49702d31302d39352d31322d38076578616d706c650000010001"
+}

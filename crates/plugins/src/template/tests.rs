@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use kerndns_core::CaptureWriter;
-use kerndns_core::proto::op::{Message, MessageType, OpCode, Query};
+use kerndns_core::proto::op::{Message, MessageType, OpCode};
 use kerndns_core::proto::rr::Name;
 use kerndns_core::upstream::Upstream;
 
@@ -10,82 +10,10 @@ use crate::testutil::*;
 
 // ------------------------------------------------------------ template engine
 
-/// Results of Go's `text/template` (go1.27) for these templates, executed
-/// with the data from [`go_data`]. Generated with a small Go program that
-/// mirrors `templateData`.
-#[rustfmt::skip]
-const GO_CASES: &[(&str, Result<&str, &str>)] = &[
-        ("{{ .Name }} 60 IN A 10.{{ .Group.b }}.{{ .Group.c }}.{{ .Group.d }}", Ok("ip-10-95-12-8.example. 60 IN A 10.95.12.8")),
-        ("{{ index .Match 2 }}|{{ index .Match 9 }}", Err("template: answer:1:24: executing \"answer\" at <index .Match 9>: error calling index: index out of range: 9")),
-        ("{{ .Name }} 60 IN TXT \"{{ index .Match 5 }}\"", Err("template: answer:1:26: executing \"answer\" at <index .Match 5>: error calling index: reflect: slice index out of range")),
-        ("{{ parseInt .Group.b 16 8 }}", Ok("149")),
-        ("{{ .Name }} 60 IN TXT \"{{ parseInt \"gg\" 16 8 }}\"", Err("template: answer:1:26: executing \"answer\" at <parseInt \"gg\" 16 8>: error calling parseInt: strconv.ParseUint: parsing \"gg\": invalid syntax")),
-        ("{{ parseInt \"300\" 10 8 }}", Err("template: answer:1:3: executing \"answer\" at <parseInt \"300\" 10 8>: error calling parseInt: strconv.ParseUint: parsing \"300\": value out of range")),
-        ("{{ parseInt \"0x1f\" 0 16 }}", Ok("31")),
-        ("{{ parseInt \"12\" 1 8 }}", Err("template: answer:1:3: executing \"answer\" at <parseInt \"12\" 1 8>: error calling parseInt: strconv.ParseUint: parsing \"12\": invalid base 1")),
-        ("{{ parseInt }}", Err("template: answer:1:3: executing \"answer\" at <parseInt>: wrong number of args for parseInt: want 3 got 0")),
-        ("{{ parseInt 12 10 8 }}", Err("template: answer:1:12: executing \"answer\" at <12>: expected string; found 12")),
-        ("{{ parseInt .Group.zz 10 8 }}", Err("template: answer:1:18: executing \"answer\" at <.Group.zz>: invalid value; expected string")),
-        ("{{ .Grup.d }}", Err("template: answer:1:8: executing \"answer\" at <.Grup.d>: can't evaluate field Grup in type *template.templateData")),
-        ("{{ .Group.missing }}", Ok("<no value>")),
-        ("{{ .Meta \"foo\" }}-{{ .Meta \"nope\" }}", Ok("myfoo-")),
-        ("{{ .Meta }}", Err("template: answer:1:3: executing \"answer\" at <.Meta>: wrong number of args for Meta: want 1 got 0")),
-        ("{{ if eq .Type \"A\" }}yes{{ else }}no{{ end }}", Ok("yes")),
-        ("{{ if ne .Class \"IN\" }}x{{ else if eq .Group.b \"95\" }}y{{ else }}z{{ end }}", Ok("y")),
-        ("a  {{- .Zone -}}  b", Ok("aexample.b")),
-        ("{{/* c */}}x {{- /* c2 */ -}} y", Ok("xy")),
-        ("{{ printf \"%s-%d-%05.1f-%x-%q-%v\" .Name 42 3.14159 255 \"q\" true }}", Ok("ip-10-95-12-8.example.-42-003.1-ff-\"q\"-true")),
-        ("{{ printf \"%d\" \"str\" }}|{{ printf \"%s %s\" \"a\" }}|{{ printf \"%s\" \"a\" \"b\" }}", Ok("%!d(string=str)|a %!s(MISSING)|a%!(EXTRA string=b)")),
-        ("{{ .Group.b | printf \"%s!\" }}", Ok("95!")),
-        ("{{ (index .Message.Question 0).Name }} {{ .Message.Id }} {{ .Message.RecursionDesired }} {{ .Question.Qtype }} {{ .Message.Rcode }}", Ok("Ip-10-95-12-8.example. 4242 true 1 0")),
-        ("{{ .Question }}", Ok(";Ip-10-95-12-8.example.\tIN\t A")),
-        ("{{ .Match }} {{ .Group }}", Ok("[ip-10-95-12-8.example.  95 12 8] map[0:ip-10-95-12-8.example. 1: 2:95 3:12 4:8 b:95 c:12 d:8]")),
-        ("{{ len .Match }} {{ len .Name }} {{ index .Name 0 }} {{ len .Group }}", Ok("5 22 105 8")),
-        ("{{ and 1 0 }} {{ or 0 \"\" \"x\" }} {{ not 0 }} {{ and 1 \"y\" }} {{ or 0 \"\" }}", Ok("0 x true y ")),
-        ("{{ lt 1 2 }} {{ ge \"b\" \"a\" }} {{ eq 1 2 3 1 }} {{ eq .Question.Qtype 1 }} {{ le 2 2 }} {{ gt 1 2 }}", Ok("true true true true true false")),
-        ("{{ eq \"a\" 1 }}", Err("template: answer:1:3: executing \"answer\" at <eq \"a\" 1>: error calling eq: incompatible types for comparison: string and int")),
-        ("{{ lt .Group.zz 1 }}", Err("template: answer:1:3: executing \"answer\" at <lt .Group.zz 1>: error calling lt: invalid type for comparison")),
-        ("{{ print 1 2 \"a\" \"b\" 3 }}|{{ println 1 \"a\" }}|", Ok("1 2ab3|1 a\n|")),
-        ("{{ print .Group.missing }} {{ printf \"%s\" .Group.missing }} {{ eq .Group.missing \"a\" }}", Ok("<nil> %!s(<nil>) false")),
-        ("{{ 0x1F }} {{ 1.5 }} {{ -7 }} {{ 1e3 }} {{ 010 }} {{ \"a\\tb\\x41é\" }} {{ `raw` }} {{ true }}", Ok("31 1.5 -7 1000 8 a\tbAé raw true")),
-        ("{{ .Var.x }}", Ok("<no value>")),
-        ("{{ index .Group \"b\" }}|{{ index .Group \"zz\" }}|{{ index .Match }}", Ok("95||[ip-10-95-12-8.example.  95 12 8]")),
-        ("{{ printf \"%v %v %v\" 1e21 123456789.0 0.000012 }} {{ 0.000012 }} {{ 1e20 }} {{ 100000.0 }}", Ok("1e+21 1.23456789e+08 1.2e-05 1.2e-05 1e+20 100000")),
-        ("{{ printf \"%6.2f|%-6s|%+d|%x|%X|%o|%b|%c|%t\" 3.14159 \"ab\" 5 \"hi\" 255 8 5 65 false }}", Ok("  3.14|ab    |+5|6869|FF|10|101|A|false")),
-        ("{{ .Name 1 }}", Err("template: answer:1:3: executing \"answer\" at <.Name>: Name has arguments but cannot be invoked as function")),
-        ("{{ \"a\" \"b\" }}", Err("template: answer:1:3: executing \"answer\" at <\"a\">: can't give argument to non-function \"a\"")),
-        ("{{ index .Match \"x\" }}", Err("template: answer:1:3: executing \"answer\" at <index .Match \"x\">: error calling index: cannot index slice/array with type string")),
-        ("{{ len 3 }}", Err("template: answer:1:3: executing \"answer\" at <len 3>: error calling len: len of type int")),
-        ("{{ printf \"%e %E %g %.3g %G\" 1234.5678 0.000123 100000000.0 3.14159 1e-7 }}", Ok("1.234568e+03 1.230000E-04 1e+08 3.14 1E-07")),
-        ("{{ .Remote }} {{ .Regex }}", Ok("10.240.0.1 (^|[.])ip-10-(?P<b>[0-9]*)-(?P<c>[0-9]*)-(?P<d>[0-9]*)[.]example[.]$")),
-        ("{{ if .Group.missing }}a{{ else }}b{{ end }}", Ok("b")),
-        ("{{ printf \"%5.2s|%05d|%-5d|%x|%#x|%#o|% d|%3c|%q\" \"abcdef\" -42 3 -255 255 8 5 66 66 }}", Ok("   ab|-0042|3    |-ff|0xff|010| 5|  B|'B'")),
-        ("{{ printf \"%v\" .Match }} {{ printf \"%q\" .Match }} {{ printf \"%d\" .Message.Id }}", Ok("[ip-10-95-12-8.example.  95 12 8] [\"ip-10-95-12-8.example.\" \"\" \"95\" \"12\" \"8\"] 4242")),
-        ("{{ index .Group.b 0 }} {{ .Group.b.x }}", Err("template: answer:1:32: executing \"answer\" at <.Group.b.x>: can't evaluate field x in type string")),
-        ("{{ (index .Match 2) }}{{ (.Name) }}", Ok("95ip-10-95-12-8.example.")),
-        ("{{ index .Match 2 | printf \"<%s>\" | printf \"[%s]\" }}", Ok("[<95>]")),
-        ("{{ printf \"%08.3f|%-8.2f|%+.1e\" -3.14159 2.5 12345.678 }}", Ok("-003.142|2.50    |+1.2e+04")),
-        ("{{ .Message.Question }}", Ok("[{Ip-10-95-12-8.example. 1 1}]")),
-        ("{{ parseInt \"18446744073709551615\" 10 64 }} {{ parseInt \"18446744073709551616\" 10 0 }}", Err("template: answer:1:47: executing \"answer\" at <parseInt \"18446744073709551616\" 10 0>: error calling parseInt: strconv.ParseUint: parsing \"18446744073709551616\": value out of range")),
-        ("{{ eq .Message.Id 4242 }} {{ ne .Question.Qclass 3 }}", Ok("true true")),
-        ("{{ not .Group.missing }} {{ not \"\" }}", Ok("true true")),
-        ("{{ if and (eq .Type \"A\") (ne .Group.b \"\") }}{{ .Group.b }}{{ end }}", Ok("95")),
-        ("{{- \" x \" -}}", Ok(" x ")),
-        ("{{ printf \"%%|%5%|%\" }}", Ok("%|%|%!(NOVERB)")),
-        ("{{ or }}", Err("template: answer:1:3: executing \"answer\" at <or>: wrong number of args for or: want at least 1 got 0")),
-];
-
-fn go_message() -> Message {
-    let mut m = Message::new(4242, MessageType::Query, OpCode::Query);
-    m.metadata.recursion_desired = true;
-    m.add_query(Query::query(
-        Name::from_ascii("Ip-10-95-12-8.example.").unwrap(),
-        RecordType::A,
-    ));
-    m
-}
-
-fn go_data<'a>(msg: &'a Message, meta: &'a HashMap<String, String>) -> Data<'a> {
+/// The request of `go/gotmplcases` (`full`: with records, EDNS0 options,
+/// metadata and vars; else plain), and the data CoreDNS's template sees.
+fn go_data<'a>(msg: &'a Message, meta: Option<&'a HashMap<String, String>>, full: bool) -> Data<'a> {
+    use crate::expr::Value as E;
     let matches: Vec<String> = ["ip-10-95-12-8.example.", "", "95", "12", "8"]
         .iter()
         .map(|s| s.to_string())
@@ -98,6 +26,18 @@ fn go_data<'a>(msg: &'a Message, meta: &'a HashMap<String, String>) -> Data<'a> 
     group.insert("b".into(), "95".into());
     group.insert("c".into(), "12".into());
     group.insert("d".into(), "8".into());
+    let vars = if full {
+        vec![
+            ("ttl".to_string(), E::Int(60)),
+            ("f".to_string(), E::Float(3.5)),
+            ("b".to_string(), E::Bool(true)),
+            ("l".to_string(), E::List(vec![E::Str("x".into()), E::Str("y".into())])),
+            ("n".to_string(), E::Nil),
+            ("s".to_string(), E::Str("str".into())),
+        ]
+    } else {
+        Vec::new()
+    };
     Data {
         zone: "example.".into(),
         name: "ip-10-95-12-8.example.".into(),
@@ -113,63 +53,63 @@ fn go_data<'a>(msg: &'a Message, meta: &'a HashMap<String, String>) -> Data<'a> 
             qclass: 1,
         }),
         remote: "10.240.0.1".into(),
-        meta: Some(meta),
-        vars: Vec::new(),
+        meta,
+        vars,
     }
 }
 
+fn go_message(hex: &str) -> Message {
+    let wire: Vec<u8> = (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    Message::from_vec(&wire).unwrap()
+}
+
+/// Templates run through Go's `text/template` with CoreDNS's FuncMap and
+/// data by `go/gotmplcases` (go1.27): parse errors, execution errors,
+/// output and the parse tree's `String()` (a metric label) must match.
 #[test]
 fn engine_matches_go() {
-    let msg = go_message();
-    let meta: HashMap<String, String> = [("foo".to_string(), "myfoo".to_string())].into();
-    let data = go_data(&msg, &meta);
+    let cases: serde_json::Value = serde_json::from_str(include_str!("testdata/gotmpl.json")).unwrap();
+    let full = go_message(cases["full"].as_str().unwrap());
+    let plain = go_message(cases["plain"].as_str().unwrap());
+    let meta: HashMap<String, String> = [("foo", "myfoo"), ("bar", "mybar")]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let full_data = go_data(&full, Some(&meta), true);
+    let plain_data = go_data(&plain, None, false);
     let mut failed = Vec::new();
-    for (text, want) in GO_CASES {
-        let got = Template::parse("answer", text).and_then(|t| t.execute(&data));
-        let want = want.map(str::to_string).map_err(str::to_string);
+    let all = cases["cases"].as_array().unwrap();
+    for c in all {
+        let text = c["t"].as_str().unwrap();
+        let data = if c["plain"].as_bool().unwrap_or(false) {
+            &plain_data
+        } else {
+            &full_data
+        };
+        let parsed = Template::parse("answer", text);
+        if let (Ok(t), Some(tree)) = (&parsed, c["tree"].as_str())
+            && t.to_string() != tree
+        {
+            failed.push(format!("{text:?}\n   tree: {t}\n  want: {tree}"));
+        }
+        let got = parsed.and_then(|t| t.execute(data));
+        let want = match c["out"].as_str() {
+            Some(o) => Ok(o.to_string()),
+            None => Err(c["err"].as_str().unwrap().to_string()),
+        };
         if got != want {
-            failed.push(format!("{text}\n   got: {got:?}\n  want: {want:?}"));
+            failed.push(format!("{text:?}\n   got: {got:?}\n  want: {want:?}"));
         }
     }
-    assert!(failed.is_empty(), "{} mismatches:\n{}", failed.len(), failed.join("\n"));
-}
-
-#[test]
-fn engine_rejects_unsupported() {
-    for (text, want) in [
-        ("{{", "unclosed action"),
-        ("{{ notAFunction }}", r#"function "notAFunction" not defined"#),
-        ("{{ html .Name }}", r#"function "html" is not supported"#),
-        ("{{ if .Name }}x", "unexpected EOF"),
-        ("{{ end }}", "unexpected {{end}}"),
-        ("{{ else }}", "unexpected {{else}}"),
-        ("{{ range .Match }}{{ end }}", "{{range}} is not supported"),
-        ("{{ with .Name }}{{ end }}", "{{with}} is not supported"),
-        (r#"{{ define "x" }}{{ end }}"#, "{{define}} is not supported"),
-        (r#"{{ template "x" }}"#, "{{template}} is not supported"),
-        ("{{ $x := .Name }}", "variables ($) are not supported"),
-        ("{{ 'a' }}", "character constants are not supported"),
-        (
-            "{{ .Message }}",
-            "printing or passing the whole .Message is not supported",
-        ),
-        ("{{ .Message.Answer }}", ".Message.Answer is not supported"),
-        ("{{ .Question.Foo }}", ".Question.Foo is not supported"),
-        ("{{ . }}", "the dot (.) on its own is not supported"),
-        (r#"{{ printf "%[1]s" .Name }}"#, "is not supported"),
-        (r#"{{ printf "%U" 1 }}"#, "verb %U"),
-        ("{{ .Name | 1 }}", "non executable command in pipeline stage 2"),
-        ("{{ nil }}", "nil is not a command"),
-        ("{{ (.Name }}", "unclosed left paren"),
-        ("{{}}", "missing value for command"),
-        ("{{ 1.Name }}", "bad number syntax"),
-        (r#"{{ "x }}"#, "unterminated quoted string"),
-        ("{{/* x }}", "unclosed comment"),
-    ] {
-        let err = Template::parse("answer", text).expect_err(text);
-        assert!(err.starts_with("template: answer:1: "), "{text}: {err}");
-        assert!(err.contains(want), "{text}: {err} does not contain {want}");
-    }
+    assert!(
+        failed.is_empty(),
+        "{} of {} mismatches:\n{}",
+        failed.len(),
+        all.len(),
+        failed.join("\n")
+    );
 }
 
 #[test]
@@ -186,16 +126,56 @@ fn engine_string_form() {
     );
 }
 
+/// Where KernDNS deliberately differs from Go: recursion and nesting stop
+/// earlier (Go: 100000 template calls, 10000 parentheses, no limit on
+/// control structures) so a template can't overflow the stack, and a byte
+/// slice of a multi-byte character becomes U+FFFD (Go keeps the byte).
 #[test]
-fn engine_multiline_positions() {
-    let msg = go_message();
-    let meta = HashMap::new();
-    let data = go_data(&msg, &meta);
-    let t = Template::parse("answer", "a\n  {{ index .Match 7 }}").unwrap();
+fn engine_limits() {
+    let cases: serde_json::Value = serde_json::from_str(include_str!("testdata/gotmpl.json")).unwrap();
+    let msg = go_message(cases["plain"].as_str().unwrap());
+    let data = go_data(&msg, None, false);
+    let run = |text: &str| Template::parse("answer", text).and_then(|t| t.execute(&data));
+
     assert_eq!(
-        t.execute(&data).unwrap_err(),
-        r#"template: answer:2:5: executing "answer" at <index .Match 7>: error calling index: index out of range: 7"#
+        run(r#"{{ define "loop" }}{{ template "loop" . }}{{ end }}{{ template "loop" . }}"#).unwrap_err(),
+        r#"template: answer:1:31: executing "loop" at <{{template "loop" .}}>: exceeded maximum template depth (100)"#
     );
+    let parens = |n: usize| format!("{{{{ {}1{} }}}}", "(".repeat(n), ")".repeat(n));
+    assert_eq!(run(&parens(100)).unwrap(), "1");
+    assert_eq!(
+        run(&parens(101)).unwrap_err(),
+        "template: answer:1: max expression depth exceeded"
+    );
+    let ifs = |n: usize, inner: &str| format!("{}{inner}{}", "{{ if 1 }}".repeat(n), "{{ end }}".repeat(n));
+    assert_eq!(run(&ifs(100, "x")).unwrap(), "x");
+    assert_eq!(
+        run(&ifs(101, "x")).unwrap_err(),
+        "template: answer:1: max nesting depth exceeded"
+    );
+    assert_eq!(
+        run(&ifs(50, &parens(51))).unwrap_err(),
+        "template: answer:1: max expression depth exceeded"
+    );
+    assert_eq!(run(r#"{{ slice "é" 0 1 }}"#).unwrap(), "\u{fffd}");
+
+    // nesting spread over template calls is limited too: an error, not a
+    // stack overflow (this runs unoptimized on a test thread's 2 MiB stack)
+    let recurse = |n: usize, levels: usize| {
+        format!(
+            "{{{{ define \"p\" }}}}{}{{{{ end }}}}{{{{ define \"r\" }}}}{}{{{{ end }}}}{{{{ template \"r\" \"\" }}}}",
+            parens(100),
+            ifs(
+                n,
+                &format!(
+                    "{{{{ if lt (len .) {levels} }}}}{{{{ template \"r\" (printf \"%sx\" .) }}}}{{{{ else }}}}{{{{ template \"p\" }}}}{{{{ end }}}}"
+                )
+            )
+        )
+    };
+    assert_eq!(run(&recurse(97, 2)).unwrap(), "1");
+    let e = run(&recurse(98, 99)).unwrap_err();
+    assert!(e.ends_with("exceeded maximum nesting depth (300)"), "{e}");
 }
 
 // -------------------------------------------------------------------- setup
@@ -340,9 +320,9 @@ fn setup_parse() {
     assert!(err.contains("invalid variable name \"1a\""), "{err}");
     let err = parse_with_keys("template ANY ANY {\n var a 'x' + 1\n}", keys).unwrap_err();
     assert!(err.contains("could not compile expression: a, "), "{err}");
-    let err = parse_with_keys("template ANY ANY {\n answer \"{{ range .Match }}{{ end }}\"\n}", keys).unwrap_err();
+    let err = parse_with_keys("template ANY ANY {\n answer \"{{ range .Match }}\"\n}", keys).unwrap_err();
     assert!(
-        err.contains("could not compile template") && err.contains("{{range}} is not supported"),
+        err.contains("could not compile template: {{ range .Match }}, template: answer:1: unexpected EOF"),
         "{err}"
     );
     let err = parse_with_keys("template ANY ANY {\n rcode UNDEFINED\n}", keys).unwrap_err();
@@ -785,6 +765,7 @@ async fn var_and_expr() {
     let (_, w) = run(&handler(ts), &mut ctx, "a.example.", RecordType::TXT).await;
     assert_eq!(
         w.msg().unwrap().answers[0].to_string(),
-        "a.example. 60 IN TXT 3.5 true [x y] <nil> 4"
+        // a nil interface in .Var prints as <no value> (go/gotmplcases)
+        "a.example. 60 IN TXT 3.5 true [x y] <no value> 4"
     );
 }
