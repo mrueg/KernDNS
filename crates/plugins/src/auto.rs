@@ -518,7 +518,7 @@ struct AutoTransfer(Arc<Auto>);
 impl Transferer for AutoTransfer {
     fn transfer(&self, zone: &str, serial: u32) -> Result<Vec<Vec<kerndns_core::proto::rr::Record>>, TransferError> {
         let z = self.0.zone(zone).ok_or(TransferError::NotAuthoritative)?;
-        z.transfer(serial).map_err(TransferError::Other)
+        z.transfer(serial)
     }
 }
 

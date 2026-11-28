@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use kerndns_core::proto::dnssec::rdata::DNSSECRData;
 use kerndns_core::proto::rr::{Name, RData, Record, RecordType};
+use kerndns_core::transfer::TransferError;
 
 use super::zonefile::{ZoneFileError, parse_zone_with};
 
@@ -392,11 +393,17 @@ impl Zone {
 
     /// The zone for a transfer, like `Zone.Transfer`: apex, every name in
     /// canonical order, then the SOA again; only the SOA if `serial` is
-    /// the current one (IXFR "up to date").
-    pub fn transfer(&self, serial: u32) -> Result<Vec<Vec<Record>>, String> {
+    /// the current one (IXFR "up to date"). An expired zone isn't
+    /// transferred: `NotAuthoritative` lets `transfer` try the next source
+    /// (CoreDNS #8776, after v1.15.0; 1.15.0 sent the stale records).
+    pub fn transfer(&self, serial: u32) -> Result<Vec<Vec<Record>>, TransferError> {
+        if self.expired.load(Ordering::Relaxed) {
+            return Err(TransferError::NotAuthoritative);
+        }
         let data = self.snapshot();
-        let apex = data.apex.records().ok_or("no SOA")?;
-        let soa = data.apex.soa.clone().ok_or("no SOA")?;
+        let no_soa = || TransferError::Other("no SOA".into());
+        let apex = data.apex.records().ok_or_else(no_soa)?;
+        let soa = data.apex.soa.clone().ok_or_else(no_soa)?;
         if serial != 0 && data.apex.serial() == Some(serial) {
             return Ok(vec![vec![soa]]);
         }
@@ -569,6 +576,24 @@ mod tests {
         for (q, i, want, shot) in cases {
             let (got, s) = z.name_from_right(&n(q), i);
             assert_eq!((got.to_ascii(), s), (want.to_string(), shot), "{q} {i}");
+        }
+    }
+
+    // xfr_test.go: TestTransferExpired (CoreDNS #8776, after v1.15.0)
+    #[test]
+    fn transfer_expired() {
+        let text = "example.org. 300 IN SOA ns.example.org. h.example.org. 7 60 60 60 60\n\
+                    example.org. 300 IN NS ns.example.org.\n";
+        let data = parse(text, &n("example.org."), Path::new("stdin"), 0).unwrap();
+        let z = Zone::new(n("example.org."), PathBuf::new(), data);
+        assert_eq!(z.transfer(7).unwrap().len(), 1);
+        z.expired.store(true, Ordering::Relaxed);
+        for serial in [0, 7] {
+            assert_eq!(
+                z.transfer(serial),
+                Err(TransferError::NotAuthoritative),
+                "serial {serial}"
+            );
         }
     }
 
