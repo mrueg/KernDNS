@@ -35,6 +35,8 @@ jobs:
         run: cargo xtask etcd-difftest
       - name: Go bridge (CoreDNS's etcd tests with Go etcd inside KernDNS)
         run: cargo xtask compat-test --bridge
+      - name: Differential test of Go etcd inside KernDNS (bridge) against CoreDNS
+        run: cargo xtask etcd-difftest --bridge
 
   bench-smoke:
     # a short level 2 run of a few scenarios: checks that the harness and
