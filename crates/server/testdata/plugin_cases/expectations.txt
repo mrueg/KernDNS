@@ -205,7 +205,6 @@ skip forward TestFailover/tests needs dnstest upstreams
 
 # template
 skip template TestSetupParse/serverBlockKeys server block keys for a Go controller
-skip template TestHandler/tests the templates are Go structs and the checks Go closures (verifyResponse)
 skip template TestVarMatch/expected values for a Go closure
 skip cache TestCacheSeparatesQuestionClasses/classes an empty list of Go dns.Class values (the classes are set in the loop)
 skip tsig TestParseKeyFileErrors/tests contents of key files for the Go key file parser (the test writes them to temp files)
@@ -216,6 +215,9 @@ skip sign TestParse/tests#1 needs the key and zone files in the Go package's tes
 skip tls TestTLS/tests#6 the keylog path is a t.TempDir() of the Go run that made the fixture; keylog is covered by the tls unit tests
 skip template TestVar/tests#5 sets metadata in the Go test context, which no plugin of a server sets (the template unit tests cover metadata in var)
 skip template TestExpr/tests#10 sets metadata in the Go test context, which no plugin of a server sets (the template unit tests cover metadata in expr)
+skip template TestHandler/tests#0 a query of class 0, which a server (CoreDNS's too) refuses before any plugin runs; the Go test calls the handler directly
+skip template TestHandler/tests#14 sets metadata in the Go test context, which no plugin of a server sets (the template unit tests cover .Meta)
+skip template TestHandler/tests#15 sets metadata in the Go test context, which no plugin of a server sets (the template unit tests cover .Meta)
 skip rewrite tests#2 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)
 skip rewrite tests#3 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)
 skip rewrite valueTests#1 NewRevertPolicy(true, ...) with rules that make response rules has no Corefile form (KernDNS always reverts, like CoreDNS's setup)

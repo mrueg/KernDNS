@@ -12,6 +12,7 @@ import (
 	kerndnsSort "sort"
 	kerndnsStr "strings"
 	kerndnsTesting "testing"
+	kerndnsTmpl "text/template"
 	kerndnsUnsafe "unsafe"
 
 	kerndnsDNS "github.com/miekg/dns"
@@ -53,6 +54,7 @@ var (
 	kerndnsTypeType  = kerndnsReflect.TypeOf((*kerndnsReflect.Type)(nil)).Elem()
 	kerndnsIPType    = kerndnsReflect.TypeOf(kerndnsNet.IP(nil))
 	kerndnsIPNetType = kerndnsReflect.TypeOf(kerndnsNet.IPNet{})
+	kerndnsTmplType  = kerndnsReflect.TypeOf((*kerndnsTmpl.Template)(nil))
 )
 
 // kerndnsIface returns v as an interface even if it was reached through
@@ -109,8 +111,14 @@ func kerndnsValue(v kerndnsReflect.Value, depth int) any {
 			return map[string]any{"error": e.Error()}
 		}
 	}
+	if t == kerndnsTmplType {
+		// templates (plugin/template): the name and the parse tree's text
+		if tm, ok := kerndnsIface(v).(*kerndnsTmpl.Template); ok && tm != nil && tm.Tree != nil {
+			return map[string]any{"type": t.String(), "name": tm.Name(), "text": tm.Tree.Root.String()}
+		}
+	}
 	if st := t; st.Kind() == kerndnsReflect.Struct || (st.Kind() == kerndnsReflect.Pointer && st.Elem().Kind() == kerndnsReflect.Struct) {
-		// structs of the standard library (regexp, templates, mutexes,
+		// structs of the standard library (regexp, mutexes,
 		// TLS configs): their text form or just their type, not their
 		// internals
 		if st.Kind() == kerndnsReflect.Pointer {

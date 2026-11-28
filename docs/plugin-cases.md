@@ -16,9 +16,10 @@ them.
    test file, adds that file to the package with `go test -overlay` and runs
    it, so every identifier means what it means in the original test. The
    values are written to `crates/server/testdata/plugin_cases/<plugin>.json`
-   with DNS records in presentation format, together with the package's
-   string constants and variables (zone files, hosts files, keys) and the
-   string literals of each test function (`Func/name`). Tables that don't
+   with DNS records in presentation format and templates as their name and
+   parse tree text, together with the package's string constants and
+   variables (zone files, hosts files, keys) and the string literals of
+   each test function (`Func/name`). Tables that don't
    compile outside their function (they use a variable computed at run
    time) are listed in the fixture with the compiler's message. Nothing in
    the CoreDNS checkout is modified.
@@ -112,7 +113,7 @@ extractable* are listed in the fixture with the reason. Totals from
 | `shed` | 4 | 4 | 0 | 0 | 0 | `setup_test.go` | - |
 | `sign` | 6 | 1 | 0 | 5 | 0 | `setup_test.go` | `nsec_test.go` |
 | `siit` | 43 | 28 | 0 | 15 | 0 | `setup_test.go`, `siit_test.go` | `siit_dns64_test.go` |
-| `template` | 108 | 83 | 0 | 25 | 0 | `expr_test.go`, `setup_test.go`, `var_test.go` | `template_test.go` |
+| `template` | 108 | 97 | 0 | 11 | 0 | `expr_test.go`, `setup_test.go`, `template_test.go`, `var_test.go` | - |
 | `timeouts` | 0 | 0 | 0 | 0 | 1 | - | `timeouts_test.go` |
 | `tls` | 27 | 20 | 0 | 7 | 0 | `acme_test.go`, `tls_test.go` | - |
 | `trace` | 41 | 30 | 0 | 11 | 0 | `setup_test.go` | `trace_test.go` |
@@ -120,7 +121,7 @@ extractable* are listed in the fixture with the reason. Totals from
 | `tsig` | 38 | 0 | 0 | 38 | 1 | - | `setup_test.go`, `tsig_test.go` |
 | `view` | 11 | 7 | 0 | 4 | 0 | `setup_test.go` | `view_test.go` |
 | `whoami` | 4 | 4 | 0 | 0 | 0 | `whoami_test.go` | - |
-| **total** | **1962** | **1369** | **0** | **593** | **13** | | |
+| **total** | **1962** | **1383** | **0** | **579** | **13** | | |
 
 `etcd` and `kubernetes` are covered elsewhere (the etcd port, and
 `cargo xtask k8s-cases`). `bind`, `cancel` and `reload` have no table
