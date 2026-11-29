@@ -50,19 +50,15 @@ const DEFAULT_MAX_CONNECTIONS: u64 = 200;
 /// `edns-tcp-keepalive` (RFC 7828), not allowed over DoQ.
 const EDNS_TCP_KEEPALIVE: u16 = 11;
 
-/// A QUIC server endpoint on `sock` with the `tls` certificate, offering
-/// `alpn`. `max_streams` limits concurrent bidirectional and unidirectional
-/// streams per connection (`None` keeps quinn's default of 100). With
-/// `proxy`, the socket takes PROXY v2 headers; the [`QuicSocket`] is
-/// returned for the connections' TLVs.
-pub fn endpoint(
-    sock: std::net::UdpSocket,
+/// A QUIC server config with the `tls` certificate, offering `alpn`.
+/// `max_streams` limits concurrent bidirectional and unidirectional
+/// streams per connection (`None` keeps quinn's default of 100).
+pub fn server_config(
     tls: &rustls::ServerConfig,
     alpn: &[&[u8]],
     max_streams: Option<u64>,
     idle: Duration,
-    proxy: Option<Arc<ProxyProtoConfig>>,
-) -> Result<(Endpoint, Option<Arc<QuicSocket>>), String> {
+) -> Result<quinn::ServerConfig, String> {
     let mut tls = tls.clone();
     tls.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
     // accept 0-RTT, like CoreDNS's Allow0RTT
@@ -77,6 +73,18 @@ pub fn endpoint(
     }
     transport.max_idle_timeout(Some(quinn::IdleTimeout::try_from(idle).map_err(|e| e.to_string())?));
     cfg.transport_config(Arc::new(transport));
+    Ok(cfg)
+}
+
+/// A QUIC server endpoint on `sock` serving with `cfg`. With `proxy`, the
+/// socket takes PROXY v2 headers; the [`QuicSocket`] is returned for the
+/// connections' TLVs (and for a reload to change its settings).
+pub fn endpoint(
+    sock: std::net::UdpSocket,
+    cfg: quinn::ServerConfig,
+    idle: Duration,
+    proxy: Option<Arc<ProxyProtoConfig>>,
+) -> Result<(Endpoint, Option<Arc<QuicSocket>>), String> {
     let runtime = quinn::default_runtime().ok_or("no async runtime")?;
     let Some(proxy) = proxy else {
         let ep =
@@ -90,8 +98,8 @@ pub fn endpoint(
     Ok((ep, Some(sock)))
 }
 
-/// Closes the endpoint (and with it every connection) when the listener's
-/// task is aborted, like `quicListener.Close()`.
+/// Closes the endpoint (and with it every connection) when the listener
+/// is closed, like `quicListener.Close()`.
 pub struct CloseOnDrop(pub Endpoint);
 
 impl Drop for CloseOnDrop {
@@ -147,7 +155,9 @@ impl Shared {
     }
 }
 
-/// Serve DoQ on `ep` until the returned tasks are aborted.
+/// Serve DoQ on `ep` until the returned tasks are aborted. Connections
+/// already accepted keep these settings; a reload aborts the tasks and
+/// serves the endpoint again with the new ones.
 pub fn serve(
     ep: Endpoint,
     d: Dispatcher,
@@ -169,8 +179,7 @@ pub fn serve(
     });
     let mut set = JoinSet::new();
     set.spawn(async move {
-        let ep = CloseOnDrop(ep);
-        while let Some(incoming) = ep.0.accept().await {
+        while let Some(incoming) = ep.accept().await {
             let (shared, conns) = (shared.clone(), conns.clone());
             tokio::spawn(async move {
                 let Ok(conn) = incoming.await else { return };

@@ -17,14 +17,12 @@ use std::time::Duration;
 use bytes::{Buf, Bytes};
 use kerndns_core::Protocol;
 use kerndns_core::plugin::ListenerLimits;
-use kerndns_core::proxyproto::ProxyProtoConfig;
 use quinn::{Endpoint, VarInt};
 use tokio::task::JoinSet;
 
 use crate::dispatch::Dispatcher;
 use crate::doh::{MAX_QUERY, connection_limit, respond_with_tlvs};
 use crate::proxyproto::QuicSocket;
-use crate::quic::CloseOnDrop;
 
 const DEFAULT_MAX_STREAMS: u64 = 256;
 const DEFAULT_MAX_CONNECTIONS: u64 = 200;
@@ -67,8 +65,7 @@ pub fn serve(
     let limit = connection_limit(s.max_connections);
     let mut set = JoinSet::new();
     set.spawn(async move {
-        let ep = CloseOnDrop(ep);
-        while let Some(incoming) = ep.0.accept().await {
+        while let Some(incoming) = ep.accept().await {
             let (d, limit, proxy) = (d.clone(), limit.clone(), proxy.clone());
             tokio::spawn(async move {
                 let Ok(conn) = incoming.await else { return };
@@ -155,12 +152,7 @@ async fn connection(d: Dispatcher, conn: quinn::Connection, local: SocketAddr, t
     }
 }
 
-/// The endpoint for a DoH3 listener.
-pub fn endpoint(
-    sock: std::net::UdpSocket,
-    tls: &rustls::ServerConfig,
-    s: &Settings,
-    proxy: Option<Arc<ProxyProtoConfig>>,
-) -> Result<(Endpoint, Option<Arc<QuicSocket>>), String> {
-    crate::quic::endpoint(sock, tls, &[b"h3"], s.max_streams, s.idle_timeout, proxy)
+/// The QUIC server config of a DoH3 listener.
+pub fn server_config(tls: &rustls::ServerConfig, s: &Settings) -> Result<quinn::ServerConfig, String> {
+    crate::quic::server_config(tls, &[b"h3"], s.max_streams, s.idle_timeout)
 }

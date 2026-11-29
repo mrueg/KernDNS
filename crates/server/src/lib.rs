@@ -104,25 +104,193 @@ fn take_inherited(label: &str, kind: SocketKind) -> Vec<OwnedFd> {
     mine.into_iter().map(|s| s.fd).collect()
 }
 
+/// A QUIC listener's endpoint (DoQ, DoH3): it owns the socket and is
+/// closed, with its connections, when the listener is.
+struct QuicListener {
+    ep: quic::CloseOnDrop,
+    /// A copy of the endpoint's socket, for an upgrade to hand over.
+    fd: OwnedFd,
+    /// The socket under the endpoint that reads PROXY headers, if the
+    /// listener started with `proxyproto`.
+    proxy: Option<Arc<proxyproto::QuicSocket>>,
+}
+
 struct Running {
     info: ListenerInfo,
+    dispatcher: Dispatcher,
     handle: DispatcherHandle,
-    /// Our UDP, TCP, DoT, DoH, DoH3, DoQ and gRPC loops.
-    tasks: tokio::task::JoinSet<()>,
-    /// Socket settings fixed when the listener started: whether its UDP
-    /// writes are decorated (`shed`) and its PROXY protocol settings.
-    shed: bool,
+    any_local: SocketAddr,
+    /// The plain DNS UDP sockets.
+    udp: Vec<Arc<UdpSocket>>,
+    /// The TCP listeners (plain DNS, DoT, DoH, gRPC).
+    tcp: Vec<Arc<TcpListener>>,
+    quic: Option<QuicListener>,
+    /// The PROXY protocol settings in force, and the UDP sockets' header
+    /// reader with its sessions (kept while the settings don't change).
     proxy: Option<Arc<kerndns_core::proxyproto::ProxyProtoConfig>>,
-    /// Copies of the listening sockets, for an upgrade to hand over.
-    fds: Vec<(SocketKind, OwnedFd)>,
+    udp_proxy: Option<Arc<proxyproto::UdpProxy>>,
     transport: Transport,
-    /// For a graceful stop.
+    /// For a graceful stop; shared by the loops of every configuration
+    /// the listener serves.
     drain: drain::Drain,
+    /// The loops serving the sockets with the configuration's settings
+    /// (certificates, limits, timeouts, PROXY protocol, `shed`).
+    /// Connections they accepted run on tasks of their own and finish
+    /// with the settings they started with.
+    tasks: tokio::task::JoinSet<()>,
+}
+
+/// What a kept listener needs to serve a new configuration, made before
+/// the reload commits so that a failure leaves the old settings in force.
+struct Rearm {
+    /// Sockets `multisocket` adds.
+    udp: Vec<UdpSocket>,
+    tcp: Vec<TcpListener>,
+    /// The new QUIC server config (certificate, streams, idle timeout).
+    quic: Option<quinn::ServerConfig>,
 }
 
 impl Running {
     async fn shutdown(&mut self) {
         self.tasks.abort_all();
+    }
+
+    /// Serve the sockets with `l`'s settings. A QUIC endpoint must already
+    /// have `l`'s server config.
+    fn serve(&self, l: &config::ListenerPlan) -> tokio::task::JoinSet<()> {
+        let (d, local) = (&self.dispatcher, self.any_local);
+        let conn = tcp::Limits::from(&l.conn);
+        let tls = |alpn: &[&[u8]]| {
+            let mut cfg = (**l.tls.as_ref().expect("checked")).clone();
+            cfg.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
+            tokio_rustls::TlsAcceptor::from(Arc::new(cfg))
+        };
+        let mut tasks = match (l.transport, &self.quic) {
+            (Transport::Dns, _) => udp::serve(
+                self.udp.clone(),
+                d.clone(),
+                local,
+                l.udp_decorator.clone(),
+                self.udp_proxy.clone(),
+                self.drain.clone(),
+            ),
+            (Transport::Quic, Some(q)) => quic::serve(
+                q.ep.0.clone(),
+                d.clone(),
+                local,
+                quic::Settings::new(&l.limits, &conn),
+                q.proxy.clone(),
+            ),
+            (Transport::Https3, Some(q)) => doh3::serve(
+                q.ep.0.clone(),
+                d.clone(),
+                local,
+                doh3::Settings::new(&l.limits, &conn),
+                q.proxy.clone(),
+            ),
+            _ => tokio::task::JoinSet::new(),
+        };
+        let (proxy, drain) = (&l.proxy_proto, &self.drain);
+        for t in &self.tcp {
+            let (t, d) = (t.clone(), d.clone());
+            let set = match l.transport {
+                Transport::Dns => tcp::serve(t, d, local, None, conn, proxy.clone(), drain.clone()),
+                Transport::Tls => tcp::serve(t, d, local, Some(tls(&[b"dot"])), conn, proxy.clone(), drain.clone()),
+                Transport::Https => doh::serve(
+                    t,
+                    d,
+                    local,
+                    tls(&[b"h2", b"http/1.1"]),
+                    doh::Settings::new(&l.limits, &conn),
+                    proxy.clone(),
+                    drain.clone(),
+                ),
+                Transport::Grpc => {
+                    let acc = l.tls.as_ref().map(|_| tls(&[b"h2"]));
+                    grpc::serve(
+                        t,
+                        d,
+                        local,
+                        acc,
+                        grpc::Settings::new(&l.limits),
+                        proxy.clone(),
+                        drain.clone(),
+                    )
+                }
+                Transport::Quic | Transport::Https3 => unreachable!("no TCP listener"),
+            };
+            tasks = merge(tasks, set);
+        }
+        tasks
+    }
+
+    /// Prepare to serve `l` on this listener's sockets: bind the sockets
+    /// a larger `multisocket` adds and build the QUIC server config.
+    async fn prepare(&self, l: &config::ListenerPlan) -> Result<Rearm, StartError> {
+        let (udp_count, tcp_count) = socket_counts(l);
+        let local = self.any_local;
+        let bind_err = |source| StartError::Bind {
+            addr: local.to_string(),
+            source,
+        };
+        let mut rearm = Rearm {
+            udp: Vec::new(),
+            tcp: Vec::new(),
+            quic: None,
+        };
+        if self.quic.is_some() {
+            rearm.quic = Some(quic_config(l)?);
+            return Ok(rearm);
+        }
+        if udp_count > self.udp.len() {
+            rearm.udp = udp::bind_reuseport(local, udp_count - self.udp.len()).map_err(bind_err)?;
+        }
+        if tcp_count > self.tcp.len() {
+            rearm.tcp = tcp::bind_reuseport(local, tcp_count - self.tcp.len())
+                .await
+                .map_err(bind_err)?;
+        }
+        Ok(rearm)
+    }
+
+    /// Serve `l` from now on, like caddy handing the sockets to the new
+    /// instance's servers: new connections (and UDP queries) get `l`'s
+    /// certificates, limits, timeouts and PROXY settings; connections
+    /// already open finish with the old ones.
+    fn rearm(&mut self, l: &config::ListenerPlan, rearm: Rearm) {
+        if l.proxy_proto != self.proxy {
+            match &self.quic {
+                Some(QuicListener { proxy: None, .. }) => {
+                    kerndns_core::warning!(
+                        "{}: adding proxyproto to a QUIC listener takes effect after a restart, not on reload",
+                        self.info.label
+                    );
+                }
+                Some(QuicListener { proxy: Some(s), .. }) => {
+                    s.set_config(l.proxy_proto.clone());
+                    self.proxy = l.proxy_proto.clone();
+                }
+                None => {
+                    self.udp_proxy = l.proxy_proto.clone().map(|p| Arc::new(proxyproto::UdpProxy::new(p)));
+                    self.proxy = l.proxy_proto.clone();
+                }
+            }
+        }
+        if let (Some(q), Some(cfg)) = (&self.quic, rearm.quic) {
+            q.ep.0.set_server_config(Some(cfg));
+        }
+        if self.quic.is_none() {
+            let (udp_count, tcp_count) = socket_counts(l);
+            self.udp.truncate(udp_count);
+            self.udp.extend(rearm.udp.into_iter().map(Arc::new));
+            self.tcp.truncate(tcp_count);
+            self.tcp.extend(rearm.tcp.into_iter().map(Arc::new));
+            self.info.servers = self.tcp.len().max(1);
+        }
+        let tasks = self.serve(l);
+        // the new loops run before the old ones stop, so the sockets are
+        // read throughout
+        std::mem::replace(&mut self.tasks, tasks).abort_all();
     }
 }
 
@@ -213,10 +381,13 @@ impl Instance {
     /// 1. the running configuration's restart hooks (`OnRestart`);
     /// 2. the new configuration's startup hooks (`OnStartup`), then its
     ///    new listeners are bound; listeners with the same address keep
-    ///    their sockets and get the new plugin chains;
-    /// 3. on success, listeners no longer configured are closed and the
-    ///    old configuration's shutdown hooks run (`OnShutdown`); its
-    ///    final-shutdown hooks never do.
+    ///    their sockets and prepare for the new settings;
+    /// 3. on success, kept listeners serve the new plugin chains and
+    ///    settings (certificates, limits, timeouts, PROXY protocol,
+    ///    `shed`, `multisocket`) from the next connection on, listeners
+    ///    no longer configured are closed and the old configuration's
+    ///    shutdown hooks run (`OnShutdown`); its final-shutdown hooks
+    ///    never do.
     ///
     /// If a restart hook, a startup hook or a bind fails, the old
     /// configuration keeps serving: the new one's shutdown hooks run (to
@@ -257,26 +428,27 @@ impl Instance {
                 hook().map_err(StartError::Other)?;
             }
             // bind what's new; kept listeners already have their sockets
+            // and prepare for their new settings
             let mut fresh: Vec<Running> = Vec::new();
+            let mut rearm: Vec<(String, Rearm)> = Vec::new();
             for l in &listeners {
-                if self.running.iter().any(|r| r.info.label == l.label()) {
-                    continue;
-                }
-                match start_listener(l).await {
-                    Ok(r) => fresh.push(r),
-                    Err(e) => {
-                        for mut r in fresh {
-                            r.shutdown().await;
-                        }
-                        return Err(e);
+                let label = l.label();
+                let res = match self.running.iter().find(|r| r.info.label == label) {
+                    Some(r) => r.prepare(l).await.map(|p| rearm.push((label, p))),
+                    None => start_listener(l).await.map(|r| fresh.push(r)),
+                };
+                if let Err(e) = res {
+                    for mut r in fresh {
+                        r.shutdown().await;
                     }
+                    return Err(e);
                 }
             }
-            Ok(fresh)
+            Ok((fresh, rearm))
         }
         .await;
 
-        let fresh = match res {
+        let (fresh, rearm) = match res {
             Ok(fresh) => fresh,
             Err(e) => {
                 if started {
@@ -300,7 +472,7 @@ impl Instance {
                 return Err(e);
             }
         };
-        self.switch(&listeners, fresh).await;
+        self.switch(&listeners, fresh, rearm).await;
 
         // the old configuration is done: its shutdown hooks run once the
         // new chains serve, its final-shutdown hooks never
@@ -315,37 +487,24 @@ impl Instance {
         Ok(())
     }
 
-    /// Serve `plan`'s listeners: kept ones get the new chains, `fresh`
-    /// ones join, the rest are closed.
-    async fn switch(&mut self, plan: &[config::ListenerPlan], mut fresh: Vec<Running>) {
+    /// Serve `plan`'s listeners: kept ones get the new chains and
+    /// settings (`rearm`), `fresh` ones join, the rest are closed.
+    async fn switch(
+        &mut self,
+        plan: &[config::ListenerPlan],
+        mut fresh: Vec<Running>,
+        mut rearm: Vec<(String, Rearm)>,
+    ) {
         let old = std::mem::take(&mut self.running);
         let mut keep: Vec<Running> = Vec::new();
         for mut r in old {
             match plan.iter().find(|l| l.label() == r.info.label) {
                 Some(l) => {
-                    // QUIC listeners have one socket whatever `multisocket` says
-                    let quic = matches!(l.transport, Transport::Quic | Transport::Https3);
-                    if !quic && l.num_sockets.max(1) != r.info.servers {
-                        kerndns_core::warning!(
-                            "{}: multisocket changes from {} to {} after a restart, not on reload",
-                            r.info.label,
-                            r.info.servers,
-                            l.num_sockets.max(1)
-                        );
-                    }
-                    if l.udp_decorator.is_some() != r.shed {
-                        kerndns_core::warning!(
-                            "{}: adding or removing shed takes effect after a restart, not on reload",
-                            r.info.label
-                        );
-                    }
-                    if l.proxy_proto != r.proxy {
-                        kerndns_core::warning!(
-                            "{}: proxyproto changes take effect after a restart, not on reload",
-                            r.info.label
-                        );
-                    }
                     r.handle.update(&l.zones, l.class_chaos);
+                    if let Some(i) = rearm.iter().position(|(label, _)| *label == r.info.label) {
+                        let (_, p) = rearm.swap_remove(i);
+                        r.rearm(l, p);
+                    }
                     r.info.zones = l.zones.iter().map(|(z, _)| z.clone()).collect();
                     keep.push(r);
                 }
@@ -394,10 +553,14 @@ impl Instance {
     /// Every listening socket with its listener's label, for a binary
     /// upgrade to pass to the new process (caddy's `Upgrade`).
     pub fn sockets(&self) -> Vec<(&str, SocketKind, std::os::fd::BorrowedFd<'_>)> {
-        self.running
-            .iter()
-            .flat_map(|r| r.fds.iter().map(|(k, fd)| (r.info.label.as_str(), *k, fd.as_fd())))
-            .collect()
+        let mut out = Vec::new();
+        for r in &self.running {
+            let label = r.info.label.as_str();
+            out.extend(r.udp.iter().map(|s| (label, SocketKind::Udp, s.as_fd())));
+            out.extend(r.quic.iter().map(|q| (label, SocketKind::Udp, q.fd.as_fd())));
+            out.extend(r.tcp.iter().map(|s| (label, SocketKind::Tcp, s.as_fd())));
+        }
+        out
     }
 
     /// Stop all listeners gracefully without the shutdown hooks, like
@@ -478,26 +641,36 @@ fn udp_sockets() -> usize {
         .min(16)
 }
 
-async fn start_listener(l: &config::ListenerPlan) -> Result<Running, StartError> {
-    // `multisocket` (num_sockets > 0) gives that many UDP sockets and TCP
-    // listeners, each a server of its own; without it one TCP listener and
-    // one UDP socket per CPU. QUIC listeners use one UDP socket.
+/// UDP sockets and TCP listeners for `l`: `multisocket` (num_sockets > 0)
+/// gives that many of each, each a server of its own; without it one TCP
+/// listener and one UDP socket per CPU. QUIC listeners use one UDP socket.
+fn socket_counts(l: &config::ListenerPlan) -> (usize, usize) {
     let n = l.num_sockets;
-    let (udp_count, tcp_count) = match l.transport {
+    match l.transport {
         Transport::Dns => (if n > 0 { n } else { udp_sockets() }, n.max(1)),
         Transport::Tls | Transport::Https | Transport::Grpc => (0, n.max(1)),
         Transport::Quic | Transport::Https3 => (1, 0),
-    };
+    }
+}
+
+/// The QUIC server config of a DoQ or DoH3 listener.
+fn quic_config(l: &config::ListenerPlan) -> Result<quinn::ServerConfig, StartError> {
+    let conn = tcp::Limits::from(&l.conn);
+    let tls = l.tls.as_ref().expect("checked");
+    match l.transport {
+        Transport::Quic => {
+            let s = quic::Settings::new(&l.limits, &conn);
+            quic::server_config(tls, &[b"doq"], Some(s.max_streams), s.idle_timeout)
+        }
+        _ => doh3::server_config(tls, &doh3::Settings::new(&l.limits, &conn)),
+    }
+    .map_err(|e| StartError::Other(format!("{}: {e}", l.label())))
+}
+
+async fn start_listener(l: &config::ListenerPlan) -> Result<Running, StartError> {
+    let (udp_count, tcp_count) = socket_counts(l);
     let label = l.label();
     let (udp, tcp) = adopt_or_bind(&label, &l.host, &l.port, udp_count, tcp_count).await?;
-    let dup = |fd: std::os::fd::BorrowedFd<'_>| fd.try_clone_to_owned().map_err(|e| StartError::Other(e.to_string()));
-    let mut fds = Vec::with_capacity(udp.len() + tcp.len());
-    for u in &udp {
-        fds.push((SocketKind::Udp, dup(u.as_fd())?));
-    }
-    for t in &tcp {
-        fds.push((SocketKind::Tcp, dup(t.as_fd())?));
-    }
     let local_err = |e: std::io::Error| StartError::Other(e.to_string());
     let tcp_local = tcp.first().map(|t| t.local_addr()).transpose().map_err(local_err)?;
     let udp_local = udp.first().map(|u| u.local_addr()).transpose().map_err(local_err)?;
@@ -512,111 +685,50 @@ async fn start_listener(l: &config::ListenerPlan) -> Result<Running, StartError>
     // serving starts once the startup hooks have run
     dispatcher.hold();
     let handle = dispatcher.handle();
-    let conn = tcp::Limits::from(&l.conn);
-    let tls = |alpn: &[&[u8]]| {
-        let mut cfg = (**l.tls.as_ref().expect("checked")).clone();
-        cfg.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
-        tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(cfg))
-    };
-    let quic_socket = |udp: Vec<UdpSocket>| {
-        udp.into_iter()
-            .next()
-            .expect("one socket")
-            .into_std()
-            .map_err(|e| StartError::Other(e.to_string()))
-    };
-    let servers = tcp.len().max(1);
-    let drain = drain::Drain::default();
-    let mut tasks = match l.transport {
-        Transport::Dns => udp::serve(
-            udp,
-            dispatcher.clone(),
-            any_local,
-            l.udp_decorator.clone(),
-            l.proxy_proto.clone().map(|p| Arc::new(proxyproto::UdpProxy::new(p))),
-            drain.clone(),
-        ),
-        Transport::Quic => {
-            let s = quic::Settings::new(&l.limits, &conn);
-            let (ep, proxy) = quic::endpoint(
-                quic_socket(udp)?,
-                l.tls.as_ref().expect("checked"),
-                &[b"doq"],
-                Some(s.max_streams),
-                s.idle_timeout,
-                l.proxy_proto.clone(),
-            )
-            .map_err(|e| StartError::Other(format!("{label}: {e}")))?;
-            quic::serve(ep, dispatcher.clone(), any_local, s, proxy)
+    let (udp, quic) = match l.transport {
+        Transport::Quic | Transport::Https3 => {
+            let sock = udp
+                .into_iter()
+                .next()
+                .expect("one socket")
+                .into_std()
+                .map_err(local_err)?;
+            let fd = sock.as_fd().try_clone_to_owned().map_err(local_err)?;
+            let idle = tcp::Limits::from(&l.conn).idle;
+            let (ep, proxy) = quic::endpoint(sock, quic_config(l)?, idle, l.proxy_proto.clone())
+                .map_err(|e| StartError::Other(format!("{label}: {e}")))?;
+            let q = QuicListener {
+                ep: quic::CloseOnDrop(ep),
+                fd,
+                proxy,
+            };
+            (Vec::new(), Some(q))
         }
-        Transport::Https3 => {
-            let s = doh3::Settings::new(&l.limits, &conn);
-            let (ep, proxy) = doh3::endpoint(
-                quic_socket(udp)?,
-                l.tls.as_ref().expect("checked"),
-                &s,
-                l.proxy_proto.clone(),
-            )
-            .map_err(|e| StartError::Other(format!("{label}: {e}")))?;
-            doh3::serve(ep, dispatcher.clone(), any_local, s, proxy)
-        }
-        Transport::Tls | Transport::Https | Transport::Grpc => tokio::task::JoinSet::new(),
+        _ => (udp.into_iter().map(Arc::new).collect(), None),
     };
-    for t in tcp {
-        let d = dispatcher.clone();
-        let set = match l.transport {
-            Transport::Dns => tcp::serve(t, d, any_local, None, conn, l.proxy_proto.clone(), drain.clone()),
-            Transport::Tls => tcp::serve(
-                t,
-                d,
-                any_local,
-                Some(tls(&[b"dot"])),
-                conn,
-                l.proxy_proto.clone(),
-                drain.clone(),
-            ),
-            Transport::Https => doh::serve(
-                t,
-                d,
-                any_local,
-                tls(&[b"h2", b"http/1.1"]),
-                doh::Settings::new(&l.limits, &conn),
-                l.proxy_proto.clone(),
-                drain.clone(),
-            ),
-            Transport::Grpc => {
-                let acc = l.tls.as_ref().map(|_| tls(&[b"h2"]));
-                grpc::serve(
-                    t,
-                    d,
-                    any_local,
-                    acc,
-                    grpc::Settings::new(&l.limits),
-                    l.proxy_proto.clone(),
-                    drain.clone(),
-                )
-            }
-            Transport::Quic | Transport::Https3 => unreachable!("no TCP listener"),
-        };
-        tasks = merge(tasks, set);
-    }
     let info = ListenerInfo {
         label,
         zones: l.zones.iter().map(|(z, _)| z.clone()).collect(),
         udp: udp_local,
         tcp: tcp_local,
-        servers,
+        servers: tcp.len().max(1),
     };
-    Ok(Running {
+    let mut r = Running {
         info,
+        dispatcher,
         handle,
-        tasks,
-        shed: l.udp_decorator.is_some(),
+        any_local,
+        udp,
+        tcp: tcp.into_iter().map(Arc::new).collect(),
+        quic,
         proxy: l.proxy_proto.clone(),
-        fds,
+        udp_proxy: l.proxy_proto.clone().map(|p| Arc::new(proxyproto::UdpProxy::new(p))),
         transport: l.transport,
-        drain,
-    })
+        drain: drain::Drain::default(),
+        tasks: tokio::task::JoinSet::new(),
+    };
+    r.tasks = r.serve(l);
+    Ok(r)
 }
 
 /// The listener's sockets: those inherited for `label` (an upgrade), up

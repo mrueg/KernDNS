@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwapOption;
 use kerndns_core::proxyproto::{
     Header, Parsed, Policy, ProxyProtoConfig, READ_HEADER_TIMEOUT, UDP_SESSION_MAX_ENTRIES, parse, parse_eof,
 };
@@ -198,7 +199,8 @@ struct RecvState {
 /// client's datagrams came from.
 pub struct QuicSocket {
     inner: Arc<dyn AsyncUdpSocket>,
-    proxy: UdpProxy,
+    /// `None` once a reload removed `proxyproto`: datagrams pass as they are.
+    proxy: ArcSwapOption<UdpProxy>,
     recv: Mutex<RecvState>,
     routes: Mutex<HashMap<SocketAddr, Route>>,
     /// How long a route is kept without datagrams when the table is full.
@@ -217,7 +219,7 @@ impl QuicSocket {
     pub fn new(inner: Arc<dyn AsyncUdpSocket>, cfg: Arc<ProxyProtoConfig>, ttl: Duration) -> Self {
         QuicSocket {
             inner,
-            proxy: UdpProxy::new(cfg),
+            proxy: ArcSwapOption::from_pointee(UdpProxy::new(cfg)),
             recv: Mutex::new(RecvState {
                 buf: vec![0u8; 1 << 16].into_boxed_slice(),
                 ready: VecDeque::new(),
@@ -225,6 +227,14 @@ impl QuicSocket {
             routes: Mutex::new(HashMap::new()),
             ttl,
         }
+    }
+
+    /// Take the PROXY settings of a reload (`None` without `proxyproto`):
+    /// datagrams from now on are read with them. A listener that started
+    /// without `proxyproto` has no `QuicSocket`, so adding it takes a
+    /// restart.
+    pub fn set_config(&self, cfg: Option<Arc<ProxyProtoConfig>>) {
+        self.proxy.store(cfg.map(|c| Arc::new(UdpProxy::new(c))));
     }
 
     /// The PPv2 TLVs of `client`'s latest header (with `tlv_metadata`).
@@ -263,8 +273,17 @@ impl QuicSocket {
     fn strip(&self, state: &mut RecvState, meta: &RecvMeta) {
         let RecvState { buf, ready } = state;
         let len = meta.len.min(buf.len());
+        let proxy = self.proxy.load();
         for seg in buf[..len].chunks(meta.stride.max(1)) {
-            match self.proxy.read(seg, meta.addr) {
+            let read = match proxy.as_deref() {
+                Some(p) => p.read(seg, meta.addr),
+                None => Ok(Some(Datagram {
+                    offset: 0,
+                    client: meta.addr,
+                    tlvs: None,
+                })),
+            };
+            match read {
                 Ok(Some(d)) => {
                     self.route(d.client, meta.addr, d.tlvs);
                     ready.push_back(Received {
