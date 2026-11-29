@@ -402,6 +402,8 @@ pub(super) fn expr_value(v: &crate::expr::Value) -> Value {
             Ty::slice(Ty::Any),
             Some(SliceV::new(l.iter().map(expr_value).collect())),
         ),
+        // maps, times, durations...: as they print
+        other => Value::str(&crate::expr::format_value(other)),
     };
     Value::Iface(Ty::Any, Some(Rc::new(inner)))
 }
