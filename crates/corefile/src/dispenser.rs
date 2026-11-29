@@ -86,15 +86,24 @@ impl Dispenser {
     }
 
     /// Step through the lines of a `{ ... }` block that follows the current
-    /// line. Returns false when the block ends (or there is none).
+    /// line. Returns false when the block ends (or there is none), and at
+    /// the last token, so a setup loop always ends. As in coredns/caddy
+    /// v1.1.4, a `{` inside a block opens a nested one.
     pub fn next_block(&mut self) -> bool {
         if self.nesting > 0 {
-            self.next();
-            if self.val() == "}" {
-                self.nesting -= 1;
+            if !self.next() {
                 return false;
             }
-            return true;
+            if self.val() == "{" {
+                // a new block: step back and open it below
+                self.cursor -= 1;
+            } else {
+                if self.val() == "}" {
+                    self.nesting -= 1;
+                    return false;
+                }
+                return true;
+            }
         }
         if !self.next_arg() {
             return false;
@@ -103,7 +112,9 @@ impl Dispenser {
             self.cursor -= 1;
             return false;
         }
-        self.next();
+        if !self.next() {
+            return false;
+        }
         if self.val() == "}" {
             return false;
         }
@@ -256,5 +267,37 @@ mod tests {
         let mut c = dispenser(".:53 {\n log {\n }\n}", "log");
         c.next();
         assert!(!c.next_block());
+    }
+
+    #[test]
+    fn block_loop_ends_at_last_token() {
+        // the `}` on the `x` line is read as an argument of `x`; the block
+        // loop then reaches the second `hosts`, the last token, and must
+        // stop there instead of returning it forever
+        let mut c = dispenser(".:53 {\n hosts {\n  x }\n hosts\n}", "hosts");
+        let mut lines = Vec::new();
+        while c.next() {
+            c.remaining_args();
+            while c.next_block() {
+                let mut line = vec![c.val().to_string()];
+                line.extend(c.remaining_args());
+                lines.push(line.join(" "));
+                assert!(lines.len() < 10, "block loop does not end: {lines:?}");
+            }
+        }
+        assert_eq!(lines, vec!["x }", "hosts"]);
+    }
+
+    #[test]
+    fn nested_block() {
+        let mut c = dispenser(".:53 {\n p {\n  a {\n   b 1\n  }\n  c\n }\n}", "p");
+        c.next();
+        let mut lines = Vec::new();
+        while c.next_block() {
+            lines.push(c.val().to_string());
+        }
+        // `a`'s `{` opens a nested block, whose `}` ends the loop, as in
+        // caddy (`1` is returned because the loop leaves `b`'s args unread)
+        assert_eq!(lines, vec!["a", "b", "1"]);
     }
 }

@@ -288,21 +288,18 @@ fn parse_blocks(tokens: &[Token]) -> Result<Vec<ServerBlock>, ParseError> {
             }
         }
 
-        let body: &[Token] = if tokens.get(i).is_some_and(|t| t.text == "{") {
-            let (body, next) = block_body(tokens, i)?;
-            i = next;
-            body
-        } else {
-            // A block without braces runs to the end of the input.
-            let body = &tokens[i..];
-            i = tokens.len();
-            body
-        };
+        // A block without braces runs to the end of the input.
+        let open = tokens.get(i).filter(|t| t.text == "{");
+        if open.is_some() {
+            i += 1;
+        }
+        let directives;
+        (directives, i) = parse_directives(tokens, i, open)?;
 
         blocks.push(ServerBlock {
             keys,
             key_token,
-            directives: parse_directives(body)?,
+            directives,
         });
     }
     // like caddy, no server blocks (an empty Corefile, or only snippets) is
@@ -310,30 +307,62 @@ fn parse_blocks(tokens: &[Token]) -> Result<Vec<ServerBlock>, ParseError> {
     Ok(blocks)
 }
 
-fn parse_directives(body: &[Token]) -> Result<Vec<Directive>, ParseError> {
+/// The directives of a server block starting at `tokens[j]`, up to the `}`
+/// that closes `open` (or to the end without one), as caddy's
+/// `directives()`. Returns them and the index after the block.
+fn parse_directives(
+    tokens: &[Token],
+    mut j: usize,
+    open: Option<&Token>,
+) -> Result<(Vec<Directive>, usize), ParseError> {
     let mut out = Vec::new();
-    let mut j = 0;
-    while j < body.len() {
-        let name = &body[j];
+    loop {
+        let Some(name) = tokens.get(j) else {
+            return match open {
+                Some(o) => Err(ParseError::at(o, "Unexpected EOF: missing closing '}'")),
+                None => Ok((out, j)),
+            };
+        };
+        if name.text == "}" && open.is_some() {
+            return Ok((out, j + 1));
+        }
         if name.text == "{" || name.text == "}" {
             return Err(ParseError::at(name, format!("Unexpected '{}'", name.text)));
         }
         let start = j;
-        j += 1;
-        while j < body.len() && body[j - 1].continues_with(&body[j]) {
-            if body[j].text == "{" {
-                let (_, next) = block_body(body, j)?;
-                j = next;
-                break;
-            }
-            j += 1;
-        }
+        j = directive_end(tokens, j)?;
         out.push(Directive {
             name: name.text.clone(),
-            tokens: body[start..j].to_vec(),
+            tokens: tokens[start..j].to_vec(),
         });
     }
-    Ok(out)
+}
+
+/// The index after the directive whose name is `tokens[start]`, as caddy's
+/// `directive()`: the rest of its line, and any `{ ... }` blocks with
+/// whatever follows them on their closing line. A `}` that closes nothing
+/// is an error, so `log }` can't end a server block.
+fn directive_end(tokens: &[Token], start: usize) -> Result<usize, ParseError> {
+    let mut nesting = 0usize;
+    let mut j = start + 1;
+    while let Some(t) = tokens.get(j) {
+        let new_line = !tokens[j - 1].continues_with(t);
+        if t.text == "{" {
+            nesting += 1;
+        } else if new_line && nesting == 0 {
+            break;
+        } else if t.text == "}" {
+            if nesting == 0 {
+                return Err(ParseError::at(t, "Unexpected '}' because no matching opening brace"));
+            }
+            nesting -= 1;
+        }
+        j += 1;
+    }
+    if nesting > 0 {
+        return Err(ParseError::at(&tokens[start], "Unexpected EOF"));
+    }
+    Ok(j)
 }
 
 #[cfg(test)]
@@ -411,6 +440,33 @@ mod tests {
         let e = parse(".:53 {\n whoami\n", "Corefile").unwrap_err();
         assert_eq!(e.line, 1);
         assert!(e.to_string().starts_with("Corefile:1 - Error during parsing:"));
+    }
+
+    #[test]
+    fn close_brace_after_directive() {
+        // caddy: a `}` on a directive's line closes nothing
+        let e = parse("a. {\n hosts {\n  x }\n hosts }\n", "Corefile").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Corefile:4 - Error during parsing: Unexpected '}' because no matching opening brace"
+        );
+        assert!(parse(".:53 {\n log }\n", "Corefile").is_err());
+    }
+
+    #[test]
+    fn directive_tokens_as_caddy() {
+        // tokens after a block's `}` on its line, and a `{` on the next
+        // line, belong to the directive
+        let b = parse(".:53 {\n p { a } b\n q\n {\n  c\n }\n}", "Corefile").unwrap();
+        assert_eq!(texts(&b[0].directives[0]), vec!["p", "{", "a", "}", "b"]);
+        assert_eq!(texts(&b[0].directives[1]), vec!["q", "{", "c", "}"]);
+        assert_eq!(b[0].directives.len(), 2);
+    }
+
+    #[test]
+    fn unclosed_directive_block() {
+        let e = parse(".:53 {\n forward . 1.1.1.1 {\n", "Corefile").unwrap_err();
+        assert_eq!(e.to_string(), "Corefile:2 - Error during parsing: Unexpected EOF");
     }
 
     #[test]
