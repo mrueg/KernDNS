@@ -43,6 +43,10 @@ tower-service = "0.3"
 quinn.workspace = true
 idna = "1"
 serde_json = "1"
+# expr-lang's date builtins: time zones from the system's zoneinfo, like Go
+# deep expressions recurse on a grown stack
+stacker = "0.1.25"
+jiff = { version = "0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 if-addrs = "0.15"
 socket2.workspace = true
 # prometheus's `tls` web config file (exporter-toolkit's format)

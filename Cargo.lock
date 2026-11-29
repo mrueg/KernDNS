@@ -1780,6 +1780,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link",
 ]
 
 [[package]]
@@ -2003,6 +2004,7 @@ dependencies = [
  "idna",
  "if-addrs",
  "instant-acme",
+ "jiff",
  "kerndns-core",
  "maxminddb",
  "md-5",
@@ -2024,6 +2026,7 @@ dependencies = [
  "sha1 0.11.0",
  "sha2",
  "socket2",
+ "stacker",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
