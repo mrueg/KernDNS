@@ -62,10 +62,25 @@ fn udp_ok(port: u16, id: u16) -> bool {
 /// A TCP connection with a query of `name` written to it.
 fn tcp_send(port: u16, id: u16, name: &[u8]) -> TcpStream {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    tcp_write(&mut s, id, name);
+    s
+}
+
+/// Write a query of `name` to `s`.
+fn tcp_write(s: &mut TcpStream, id: u16, name: &[u8]) {
     let q = query_for(id, name);
     let mut msg = (q.len() as u16).to_be_bytes().to_vec();
     msg.extend_from_slice(&q);
     s.write_all(&msg).unwrap();
+}
+
+/// A TCP connection that has had a query answered, and is now idle.
+fn tcp_idle(port: u16, id: u16) -> TcpStream {
+    let mut s = tcp_send(port, id, EXAMPLE);
+    assert!(
+        tcp_recv(&mut s, Duration::from_secs(10)).is_some(),
+        "query {id} unanswered"
+    );
     s
 }
 
@@ -198,10 +213,11 @@ fn case_dir(name: &str) -> PathBuf {
 }
 
 /// Server blocks on `port` answering `example.org.` at once, `slow.` after
-/// 3s and `stuck.` after 30s, with a `health` lameduck of 1s.
+/// 3s and `stuck.` after 30s, with a `health` lameduck of 1s. TCP
+/// connections wait 10s for their first query.
 fn corefile(port: u16, health: u16) -> String {
     format!(
-        ".:{port} {{\n bind 127.0.0.1\n health 127.0.0.1:{health} {{\n  lameduck 1s\n }}\n whoami\n}}\n\
+        ".:{port} {{\n bind 127.0.0.1\n timeouts {{\n  read 10s\n }}\n health 127.0.0.1:{health} {{\n  lameduck 1s\n }}\n whoami\n}}\n\
          slow.:{port} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 3s\n }}\n}}\n\
          stuck.:{port} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 30s\n }}\n}}\n"
     )
@@ -217,7 +233,7 @@ fn sigterm_answers_queries_in_flight() {
     let slow_udp = udp_send(dns, 7, SLOW);
     let stuck_udp = udp_send(dns, 8, STUCK);
     let mut slow_tcp = tcp_send(dns, 9, SLOW);
-    let mut idle_tcp = TcpStream::connect(("127.0.0.1", dns)).unwrap();
+    let mut idle_tcp = tcp_idle(dns, 10);
     std::thread::sleep(Duration::from_millis(300));
     // before the signal: the server may act on it before `kill` returns
     let start = Instant::now();
@@ -226,6 +242,8 @@ fn sigterm_answers_queries_in_flight() {
     // the lameduck: the servers still answer, open connections stay open
     s.wait_for("lameduck", 5, |s| s.log().contains("Going into lameduck mode"));
     assert!(udp_ok(dns, 2), "not served during lameduck:\n{}", s.log());
+    // accepted now, its first query sent once the servers stopped
+    let mut fresh_tcp = TcpStream::connect(("127.0.0.1", dns)).unwrap();
     assert!(
         !closed(&mut idle_tcp, Duration::from_millis(300)),
         "closed during lameduck"
@@ -239,6 +257,15 @@ fn sigterm_answers_queries_in_flight() {
     s.wait_for("the TCP listener to close", 5, |_| {
         TcpStream::connect(("127.0.0.1", dns)).is_err()
     });
+    // a connection the server accepted gets its first query answered, then
+    // closes
+    tcp_write(&mut fresh_tcp, 11, EXAMPLE);
+    let first = tcp_recv(&mut fresh_tcp, Duration::from_secs(5)).expect("first query unanswered");
+    assert!(answers(&first, 11));
+    assert!(
+        closed(&mut fresh_tcp, Duration::from_secs(5)),
+        "connection open after its first query"
+    );
     assert!(
         udp_answered(&slow_udp, 7, Duration::from_secs(5)),
         "slow UDP query unanswered"
@@ -310,8 +337,9 @@ fn sigint_during_sigterm_stop_exits() {
     std::thread::sleep(Duration::from_millis(300));
     s.signal("-TERM");
     let start = Instant::now();
-    // the lameduck is over and the servers are stopping
-    let mut idle = TcpStream::connect(("127.0.0.1", dns)).unwrap();
+    // the lameduck is over and the servers are stopping once an idle
+    // connection (answered during the lameduck) closes
+    let mut idle = tcp_idle(dns, 10);
     assert!(closed(&mut idle, Duration::from_secs(5)), "{}", s.log());
     s.signal("-INT");
     let st = s.exit(10);
@@ -346,7 +374,8 @@ fn reload_stops_removed_listener_gracefully() {
     let slow_udp = udp_send(gone, 7, SLOW);
     let stuck_udp = udp_send(gone, 8, STUCK);
     let mut slow_tcp = tcp_send(gone, 9, SLOW);
-    let mut idle_tcp = TcpStream::connect(("127.0.0.1", gone)).unwrap();
+    // answered (REFUSED: no zone for it there), then idle
+    let mut idle_tcp = tcp_idle(gone, 10);
     std::thread::sleep(Duration::from_millis(300));
     std::fs::write(&s.corefile, &kept).unwrap();
     // before the signal: the server may act on it before `kill` returns
