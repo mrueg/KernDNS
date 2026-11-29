@@ -363,6 +363,7 @@ crates/
   plugins/    Rust ports of CoreDNS plugins (and the shared service-backend lookup)
   kubernetes/ kubernetes and k8s_external
   kerndns/    the binary
+  testutil/   test helpers: ports free for UDP and TCP for test servers
 fuzz/         cargo-fuzz targets: Corefile setup, the request path, the Go bridge
 go/compat/    overlay that runs CoreDNS's integration tests against kerndns
 go/bridge/    the Go bridge library: CoreDNS plugins behind a C interface

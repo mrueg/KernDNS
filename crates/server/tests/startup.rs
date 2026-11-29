@@ -79,14 +79,17 @@ impl PluginFactory for SlowStart {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn queries_wait_for_startup_hooks() {
-    let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let mut registry = Registry::new();
-    registry.register(SlowStart { port, rcode: tx });
-    let corefile = format!(".:{port} {{\n whoami\n}}\n");
-    let _inst = Instance::start(&corefile, "Corefile", &registry, &Options::default())
-        .await
-        .unwrap_or_else(|e| panic!("start: {e}"));
+    // on a fresh port while the one picked was taken
+    let ((_inst, rx), _) = kerndns_testutil::retry_async(async |[port]| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut registry = Registry::new();
+        registry.register(SlowStart { port, rcode: tx });
+        let corefile = format!(".:{port} {{\n whoami\n}}\n");
+        Instance::start(&corefile, "Corefile", &registry, &Options::default())
+            .await
+            .map(|inst| (inst, rx))
+    })
+    .await;
     let rcode = tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(10)))
         .await
         .unwrap()
@@ -182,20 +185,23 @@ impl PluginFactory for Generations {
 /// the hooks are done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reload_runs_new_startup_hooks_while_old_config_serves() {
-    let free = || UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let (port, port2) = (free(), free());
-    let (tx, rx) = std::sync::mpsc::channel();
-    let shut_down = Arc::new(AtomicBool::new(false));
-    let mut registry = Registry::new();
-    registry.register(Generations {
-        port,
-        restarted: Arc::default(),
-        shut_down: shut_down.clone(),
-        seen: tx,
-    });
     let opts = Options::default();
-    let old = format!(".:{port} {{\n whoami old\n}}\n");
-    let mut inst = Instance::start(&old, "Corefile", &registry, &opts).await.unwrap();
+    // on fresh ports while one was taken
+    let ((mut inst, rx, shut_down, registry), [port, port2]) = kerndns_testutil::retry_async(async |[port, _]| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shut_down = Arc::new(AtomicBool::new(false));
+        let mut registry = Registry::new();
+        registry.register(Generations {
+            port,
+            restarted: Arc::default(),
+            shut_down: shut_down.clone(),
+            seen: tx,
+        });
+        let old = format!(".:{port} {{\n whoami old\n}}\n");
+        let inst = Instance::start(&old, "Corefile", &registry, &opts).await?;
+        Ok::<_, kerndns_server::StartError>((inst, rx, shut_down, registry))
+    })
+    .await;
     let q = |p| tokio::task::spawn_blocking(move || udp_query(p));
     assert_eq!(q(port).await.unwrap(), Some(ResponseCode::NoError));
 

@@ -312,14 +312,6 @@ fn closed(secs: u64, got: &str) -> Seen {
     Seen::Closed { secs, got: got.into() }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// What CoreDNS's clients see.
 fn want() -> Vec<(&'static str, Seen)> {
     vec![
@@ -342,15 +334,17 @@ fn want() -> Vec<(&'static str, Seen)> {
 
 #[tokio::test]
 async fn doh_timeouts() {
-    let (fast, slow) = (free_port(), free_port());
-    let _inst = Instance::start(
-        &corefile(fast, slow),
-        "Corefile",
-        &kerndns_plugins::registry(),
-        &Options::default(),
-    )
-    .await
-    .unwrap();
+    // on fresh ports while one was taken
+    let (_inst, [fast, slow]) = kerndns_testutil::retry_async(async |[fast, slow]| {
+        Instance::start(
+            &corefile(fast, slow),
+            "Corefile",
+            &kerndns_plugins::registry(),
+            &Options::default(),
+        )
+        .await
+    })
+    .await;
     assert_eq!(scenarios(fast, slow).await, want());
 }
 
@@ -361,7 +355,7 @@ async fn doh_timeouts() {
 async fn against_coredns() {
     let bin = std::env::var("COREDNS_REF")
         .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/coredns-ref").to_string());
-    let (fast, slow) = (free_port(), free_port());
+    let [fast, slow] = kerndns_testutil::free_ports();
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("doh-timeouts-{fast}"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Corefile"), corefile(fast, slow)).unwrap();

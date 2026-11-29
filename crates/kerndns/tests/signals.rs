@@ -6,14 +6,9 @@
 //! pidfile, the old one exits with status 0 (`upgrade.rs` has more). Runs
 //! the binary, as that is what CoreDNS users see.
 
-use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
 
 struct Server {
     child: Child,
@@ -22,8 +17,13 @@ struct Server {
 }
 
 impl Server {
+    /// Start `bin` on fresh ports, again while one was taken.
     fn start(bin: &str, dir: &Path) -> Self {
-        let (dns, health) = (free_port(), free_port());
+        kerndns_testutil::retry(|[dns, health]| Self::try_start(bin, dir, dns, health)).0
+    }
+
+    /// Start `bin`, `Err` with its log if it exits first.
+    fn try_start(bin: &str, dir: &Path, dns: u16, health: u16) -> Result<Self, String> {
         let corefile = dir.join("Corefile");
         std::fs::write(
             &corefile,
@@ -47,12 +47,12 @@ impl Server {
         let start = Instant::now();
         while !s.pidfile.exists() || !s.log().contains(&format!(":{dns} on 127.0.0.1")) {
             if let Ok(Some(st)) = s.child.try_wait() {
-                panic!("exited ({st}):\n{}", s.log());
+                return Err(format!("exited ({st}):\n{}", s.log()));
             }
             assert!(start.elapsed() < Duration::from_secs(10), "not started:\n{}", s.log());
             std::thread::sleep(Duration::from_millis(50));
         }
-        s
+        Ok(s)
     }
 
     fn log(&self) -> String {

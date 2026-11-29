@@ -633,18 +633,11 @@ fn quic_proxyproto_want() -> Vec<String> {
     .to_vec()
 }
 
-fn free_udp_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 #[tokio::test]
 async fn quic_proxyproto_client() {
-    let (doq, doh3) = (free_udp_port(), free_udp_port());
-    let _inst = start(&quic_proxyproto_corefile(doq, doh3)).await;
+    // port 0: the listeners say where they are
+    let inst = start(&quic_proxyproto_corefile(0, 0)).await;
+    let (doq, doh3) = (port_of(&inst, 0), port_of(&inst, 1));
     assert_eq!(quic_proxyproto(doq, doh3).await, quic_proxyproto_want());
 }
 
@@ -655,7 +648,7 @@ async fn quic_proxyproto_client() {
 async fn quic_proxyproto_against_coredns() {
     let bin = std::env::var("COREDNS_REF")
         .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/coredns-ref").to_string());
-    let (doq, doh3) = (free_udp_port(), free_udp_port());
+    let [doq, doh3] = kerndns_testutil::free_ports();
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("quic-proxyproto-{doq}"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Corefile"), quic_proxyproto_corefile(doq, doh3)).unwrap();

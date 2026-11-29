@@ -10,10 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 /// RCODE of `whoami.example.org. A` over UDP, `None` on timeout.
 fn rcode(port: u16) -> Option<u8> {
     let mut q = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
@@ -104,13 +100,23 @@ fn failed_reload_keeps_running_config() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("reload-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let corefile = dir.join("Corefile");
-    let (dns, health, prom) = (free_port(), free_port(), free_port());
-    let running = format!(
-        ".:{dns} {{\n    bind 127.0.0.1\n    reload 2s 0s\n    health 127.0.0.1:{health}\n    prometheus 127.0.0.1:{prom}\n    whoami\n}}\n"
-    );
-    std::fs::write(&corefile, &running).unwrap();
-    let srv = start(&dir, &corefile);
-    wait_for("the server", || rcode(dns) == Some(0));
+    // on fresh ports while one was taken
+    let (srv, [dns, health, prom]) = kerndns_testutil::retry(|[dns, health, prom]| {
+        let running = format!(
+            ".:{dns} {{\n    bind 127.0.0.1\n    reload 2s 0s\n    health 127.0.0.1:{health}\n    prometheus 127.0.0.1:{prom}\n    whoami\n}}\n"
+        );
+        std::fs::write(&corefile, &running).unwrap();
+        let mut srv = start(&dir, &corefile);
+        let mut exited = false;
+        wait_for("the server", || {
+            exited = srv.child.try_wait().unwrap().is_some();
+            exited || rcode(dns) == Some(0)
+        });
+        if exited {
+            return Err(srv.log());
+        }
+        Ok(srv)
+    });
     wait_for("the running hash", || {
         srv.log().contains("Running configuration SHA512")
     });

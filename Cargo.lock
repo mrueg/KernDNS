@@ -1956,6 +1956,7 @@ dependencies = [
  "kerndns-kubernetes",
  "kerndns-plugins",
  "kerndns-server",
+ "kerndns-testutil",
  "libc",
  "serde_json",
  "sha2",
@@ -2087,6 +2088,7 @@ dependencies = [
  "kerndns-core",
  "kerndns-go-bridge",
  "kerndns-plugins",
+ "kerndns-testutil",
  "prometheus",
  "quinn",
  "rcgen",
@@ -2098,6 +2100,13 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+]
+
+[[package]]
+name = "kerndns-testutil"
+version = "0.1.0"
+dependencies = [
+ "socket2",
 ]
 
 [[package]]
@@ -4046,6 +4055,7 @@ dependencies = [
  "kerndns-corefile",
  "kerndns-kubernetes",
  "kerndns-plugins",
+ "kerndns-testutil",
  "quinn",
  "rustls",
  "rustls-pki-types",

@@ -460,15 +460,9 @@ impl Drop for Proc {
     }
 }
 
+/// A port free for both UDP and TCP, not handed out before.
 pub(crate) fn free_port() -> Result<u16> {
-    // a port free for both UDP and TCP
-    loop {
-        let u = std::net::UdpSocket::bind("127.0.0.1:0")?;
-        let port = u.local_addr()?.port();
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return Ok(port);
-        }
-    }
+    Ok(kerndns_testutil::free_port())
 }
 
 /// How to tell that a server is up.

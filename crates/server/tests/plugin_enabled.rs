@@ -10,14 +10,6 @@ use kerndns_core::metrics::PLUGIN_ENABLED;
 use kerndns_server::{Instance, Options, load};
 use prometheus::core::Collector;
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// `server zone view name` of every `coredns_plugin_enabled` series.
 fn enabled() -> BTreeSet<String> {
     PLUGIN_ENABLED
@@ -41,14 +33,14 @@ fn enabled() -> BTreeSet<String> {
 async fn plugin_enabled_follows_reloads() {
     let registry = kerndns_plugins::registry();
     let opts = Options::default();
-    let (dns, prom) = (free_port(), free_port());
-
-    let first = format!(
-        "example.org:{dns} {{\n bind 127.0.0.1\n view v1 {{\n  expr type() == 'A'\n }}\n prometheus 127.0.0.1:{prom}\n log\n whoami\n}}\n"
-    );
-    let mut inst = Instance::start_plan(load(&first, "Corefile", &registry, &opts).unwrap())
-        .await
-        .unwrap();
+    // on fresh ports while one was taken
+    let (mut inst, [dns, prom]) = kerndns_testutil::retry_async(async |[dns, prom]| {
+        let first = format!(
+            "example.org:{dns} {{\n bind 127.0.0.1\n view v1 {{\n  expr type() == 'A'\n }}\n prometheus 127.0.0.1:{prom}\n log\n whoami\n}}\n"
+        );
+        Instance::start_plan(load(&first, "Corefile", &registry, &opts).unwrap()).await
+    })
+    .await;
     let server = format!("dns://127.0.0.1:{dns}");
     let want = |names: &[&str], view: &str| -> BTreeSet<String> {
         names

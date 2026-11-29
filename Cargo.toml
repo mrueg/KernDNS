@@ -14,6 +14,7 @@ kerndns-server = { path = "crates/server", version = "0.1.0" }
 kerndns-plugins = { path = "crates/plugins", version = "0.1.0" }
 kerndns-go-bridge = { path = "crates/go-bridge", version = "0.1.0" }
 kerndns-kubernetes = { path = "crates/kubernetes", version = "0.1.0" }
+kerndns-testutil = { path = "crates/testutil" }
 
 hickory-proto = { version = "0.26", features = ["dnssec-ring"] }
 tokio = { version = "1", features = ["full"] }

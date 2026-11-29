@@ -1,0 +1,10 @@
+[package]
+name = "kerndns-testutil"
+description = "Test helpers for KernDNS: free ports for test servers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+socket2.workspace = true
