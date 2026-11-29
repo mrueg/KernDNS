@@ -84,7 +84,11 @@ impl From<&kerndns_core::plugin::ConnLimits> for Limits {
 /// Serve DNS over TCP, or over TLS if `tls` is given. Once `drain` stops,
 /// no more connections are accepted and open ones read no further queries
 /// (like miekg/dns's shutdown, which sets their read deadline to the past):
-/// those being answered finish, then the connection closes.
+/// those being answered finish, then the connection closes. Unlike
+/// miekg/dns, a connection that hasn't sent its first query yet still gets
+/// it read and answered (within the usual timeouts): the client sent it to
+/// a connection the server accepted, and closing the socket with the query
+/// unread would reset the connection.
 pub fn serve(
     listener: Arc<TcpListener>,
     dispatcher: Dispatcher,
@@ -110,17 +114,15 @@ pub fn serve(
             let d = dispatcher.clone();
             let tls = tls.clone();
             let proxy = proxy.clone();
-            let mut stopping = drain.stopping();
+            let stopping = drain.stopping();
             drain.spawn(async move {
-                // PROXY protocol: read the header before anything else
+                // PROXY protocol: read the header before anything else. Up
+                // to the first query, a stop doesn't cut the connection
+                // short (see above).
                 let (stream, src, local, info) = match &proxy {
                     None => (Prefixed::new(Vec::new(), stream), src, local, ConnInfo::default()),
                     Some(p) => {
-                        let accepted = tokio::select! {
-                            biased;
-                            () = &mut stopping => return,
-                            a = crate::proxyproto::accept(p, stream, src, limits.read) => a,
-                        };
+                        let accepted = crate::proxyproto::accept(p, stream, src, limits.read).await;
                         match accepted {
                             Some(a) => {
                                 let info = ConnInfo {
@@ -136,11 +138,7 @@ pub fn serve(
                 match tls {
                     None => connection(stream, &d, src, local, Protocol::Tcp, limits, info, stopping).await,
                     Some(acc) => {
-                        let handshake = tokio::select! {
-                            biased;
-                            () = &mut stopping => return,
-                            h = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acc.accept(stream)) => h,
-                        };
+                        let handshake = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acc.accept(stream)).await;
                         if let Ok(Ok(s)) = handshake {
                             connection(s, &d, src, local, Protocol::Tls, limits, info, stopping).await;
                         }
@@ -171,7 +169,6 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
         let wait = if served == 0 { limits.read } else { limits.idle };
         let mut len = [0u8; 2];
         let mut buf = Vec::new();
-        // a stopping listener reads no more, like a read deadline in the past
         let read = async {
             tokio::time::timeout(wait, s.read_exact(&mut len)).await.ok()?.ok()?;
             buf.resize(u16::from_be_bytes(len) as usize, 0);
@@ -180,10 +177,17 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
                 .ok()?
                 .ok()
         };
-        let read = tokio::select! {
-            biased;
-            () = &mut stopping => return,
-            r = read => r,
+        let read = if served == 0 {
+            // the first query is read even while stopping (see `serve`)
+            read.await
+        } else {
+            // a stopping listener reads no more, like a read deadline in
+            // the past
+            tokio::select! {
+                biased;
+                () = &mut stopping => return,
+                r = read => r,
+            }
         };
         if read.is_none() {
             return;
