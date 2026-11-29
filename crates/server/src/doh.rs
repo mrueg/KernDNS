@@ -32,7 +32,6 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
@@ -48,7 +47,7 @@ use kerndns_core::{Protocol, Request};
 use prometheus::CounterVec;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, Sleep};
 use tokio_rustls::TlsAcceptor;
@@ -370,9 +369,16 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Timed<S> {
 /// that has had no streams for that long.
 #[derive(Debug)]
 struct Streams {
-    open: AtomicUsize,
+    state: Mutex<StreamState>,
+    /// Signalled when the last stream closes.
+    changed: Notify,
+}
+
+#[derive(Debug)]
+struct StreamState {
+    open: usize,
     /// When the last stream closed (or the connection opened).
-    since: Mutex<Instant>,
+    since: Instant,
 }
 
 struct StreamGuard(Arc<Streams>);
@@ -380,23 +386,43 @@ struct StreamGuard(Arc<Streams>);
 impl Streams {
     fn new() -> Arc<Self> {
         Arc::new(Streams {
-            open: AtomicUsize::new(0),
-            since: Mutex::new(Instant::now()),
+            state: Mutex::new(StreamState {
+                open: 0,
+                since: Instant::now(),
+            }),
+            changed: Notify::new(),
         })
     }
 
     fn open(self: &Arc<Self>) -> StreamGuard {
-        self.open.fetch_add(1, Ordering::SeqCst);
+        self.state.lock().unwrap().open += 1;
         StreamGuard(self.clone())
     }
 
     /// Resolves once the connection has had no streams for `idle`.
     async fn idle(&self, idle: Duration) {
         loop {
-            let at = *self.since.lock().unwrap() + idle;
-            tokio::time::sleep_until(at).await;
-            if self.open.load(Ordering::SeqCst) == 0 && *self.since.lock().unwrap() + idle <= Instant::now() {
-                return;
+            // registered before looking, so a close in between isn't missed
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let at = {
+                let st = self.state.lock().unwrap();
+                (st.open == 0).then_some(st.since + idle)
+            };
+            match at {
+                // streams are open: wait for the last one to close
+                None => changed.await,
+                Some(at) => {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(at) => {}
+                        () = changed => continue,
+                    }
+                    let st = self.state.lock().unwrap();
+                    if st.open == 0 && st.since + idle <= Instant::now() {
+                        return;
+                    }
+                }
             }
         }
     }
@@ -404,9 +430,12 @@ impl Streams {
 
 impl Drop for StreamGuard {
     fn drop(&mut self) {
-        let mut since = self.0.since.lock().unwrap();
-        if self.0.open.fetch_sub(1, Ordering::SeqCst) == 1 {
-            *since = Instant::now();
+        let mut st = self.0.state.lock().unwrap();
+        st.open -= 1;
+        if st.open == 0 {
+            st.since = Instant::now();
+            drop(st);
+            self.0.changed.notify_waiters();
         }
     }
 }
@@ -637,5 +666,42 @@ mod tests {
         };
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(t.elapsed() >= Duration::from_millis(100));
+    }
+
+    /// A stream open beyond the idle timeout holds the connection open,
+    /// without waking the wait for idleness until it closes; idleness
+    /// counts from then.
+    #[tokio::test]
+    async fn h2_idle_counts_from_last_stream() {
+        let idle = Duration::from_millis(100);
+        let streams = Streams::new();
+        let stream = streams.open();
+        let mut waiting = std::pin::pin!(streams.idle(idle));
+        let flag = Arc::new(Flag(false.into()));
+        let waker = Waker::from(flag.clone());
+        let mut poll = || waiting.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(poll().is_pending());
+        tokio::time::sleep(idle * 2).await;
+        if flag.0.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            assert!(poll().is_pending(), "idle with a stream open");
+        }
+        tokio::time::sleep(idle).await;
+        assert!(
+            !flag.0.load(std::sync::atomic::Ordering::SeqCst),
+            "woken while the stream is open"
+        );
+        let t = Instant::now();
+        drop(stream);
+        loop {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "not idle after the last stream closed"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            if flag.0.swap(false, std::sync::atomic::Ordering::SeqCst) && poll().is_ready() {
+                break;
+            }
+        }
+        assert!(t.elapsed() >= idle);
     }
 }
