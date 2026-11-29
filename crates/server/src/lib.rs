@@ -879,6 +879,15 @@ async fn bind(
                 continue;
             }
         };
+        if sa.port() == 0 && udp_count > 0 && tcp_count > 0 {
+            match bind_any_port(sa, udp_count, tcp_count).await {
+                Ok(socks) => return Ok(socks),
+                Err(e) => {
+                    last_err = Some((addr.clone(), e));
+                    continue;
+                }
+            }
+        }
         let udp = match if udp_count > 0 {
             udp::bind_reuseport(sa, udp_count)
         } else {
@@ -907,6 +916,34 @@ async fn bind(
     }
     let (addr, source) = last_err.expect("at least one candidate");
     Err(StartError::Bind { addr, source })
+}
+
+/// Bind port 0 (any port) for both UDP and TCP: one port for both where
+/// possible, unlike CoreDNS, whose `Listen` and `ListenPacket` each pick
+/// their own. TCP picks it (Linux takes ports for `bind` from the half of
+/// the range that outgoing connections don't use), and UDP joins it, or
+/// TCP tries another. A second server can then share both listeners by
+/// binding the UDP port this one reports, as CoreDNS's tests do; a port
+/// picked by UDP alone may have an outgoing TCP connection on it, or its
+/// TIME_WAIT, which makes a TCP listener's bind fail.
+async fn bind_any_port(
+    sa: std::net::SocketAddr,
+    udp_count: usize,
+    tcp_count: usize,
+) -> std::io::Result<(Vec<UdpSocket>, Vec<TcpListener>)> {
+    for _ in 0..16 {
+        let tcp = tcp::bind_reuseport(sa, tcp_count).await?;
+        let mut at = sa;
+        at.set_port(tcp[0].local_addr()?.port());
+        match udp::bind_reuseport(at, udp_count) {
+            Ok(udp) => return Ok((udp, tcp)),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    // a port each, like CoreDNS
+    let udp = udp::bind_reuseport(sa, udp_count)?;
+    Ok((udp, tcp::bind_reuseport(sa, tcp_count).await?))
 }
 
 #[cfg(test)]

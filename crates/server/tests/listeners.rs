@@ -128,6 +128,21 @@ fn port_of(inst: &Instance, i: usize) -> u16 {
     inst.listeners()[i].port()
 }
 
+/// Port 0 binds UDP and TCP to one port (CoreDNS picks one each), that a
+/// second server can share by its UDP address.
+#[tokio::test]
+async fn port_zero_is_one_port_for_udp_and_tcp() {
+    for _ in 0..20 {
+        let inst = start(".:0 {\n bind 127.0.0.1\n multisocket 2\n whoami\n}").await;
+        let l = &inst.listeners()[0];
+        let (udp, tcp) = (l.udp.unwrap(), l.tcp.unwrap());
+        assert_eq!(udp, tcp);
+        assert_ne!(udp.port(), 0);
+        let second = start(&format!(".:{} {{\n bind 127.0.0.1\n whoami\n}}", udp.port())).await;
+        assert_eq!(second.listeners()[0].tcp, Some(tcp));
+    }
+}
+
 #[tokio::test]
 async fn doq() {
     let inst = start(&format!("quic://.:0 {{\n {}\n whoami\n}}", tls_line())).await;
