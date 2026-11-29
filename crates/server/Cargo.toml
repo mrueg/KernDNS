@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 kerndns-core.workspace = true
 tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
 futures-util.workspace = true
 arc-swap.workspace = true
 socket2.workspace = true

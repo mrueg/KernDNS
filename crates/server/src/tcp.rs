@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 
 use crate::dispatch::Dispatcher;
+use crate::drain::{Drain, Stopping};
 use crate::proxyproto::Prefixed;
 use crate::udp::handle;
 
@@ -80,7 +81,10 @@ impl From<&kerndns_core::plugin::ConnLimits> for Limits {
     }
 }
 
-/// Serve DNS over TCP, or over TLS if `tls` is given.
+/// Serve DNS over TCP, or over TLS if `tls` is given. Once `drain` stops,
+/// no more connections are accepted and open ones read no further queries
+/// (like miekg/dns's shutdown, which sets their read deadline to the past):
+/// those being answered finish, then the connection closes.
 pub fn serve(
     listener: TcpListener,
     dispatcher: Dispatcher,
@@ -88,37 +92,57 @@ pub fn serve(
     tls: Option<TlsAcceptor>,
     limits: Limits,
     proxy: Option<Arc<ProxyProtoConfig>>,
+    drain: Drain,
 ) -> JoinSet<()> {
     let mut set = JoinSet::new();
     set.spawn(async move {
+        let mut stopping = drain.stopping();
         loop {
-            let Ok((stream, src)) = listener.accept().await else {
+            let accepted = tokio::select! {
+                biased;
+                () = &mut stopping => return,
+                a = listener.accept() => a,
+            };
+            let Ok((stream, src)) = accepted else {
                 continue;
             };
             let _ = stream.set_nodelay(true);
             let d = dispatcher.clone();
             let tls = tls.clone();
             let proxy = proxy.clone();
-            tokio::spawn(async move {
+            let mut stopping = drain.stopping();
+            drain.spawn(async move {
                 // PROXY protocol: read the header before anything else
                 let (stream, src, local, info) = match &proxy {
                     None => (Prefixed::new(Vec::new(), stream), src, local, ConnInfo::default()),
-                    Some(p) => match crate::proxyproto::accept(p, stream, src, limits.read).await {
-                        Some(a) => {
-                            let info = ConnInfo {
-                                proxy_tlvs: a.tlvs,
-                                ..Default::default()
-                            };
-                            (a.stream, a.client, a.local.unwrap_or(local), info)
+                    Some(p) => {
+                        let accepted = tokio::select! {
+                            biased;
+                            () = &mut stopping => return,
+                            a = crate::proxyproto::accept(p, stream, src, limits.read) => a,
+                        };
+                        match accepted {
+                            Some(a) => {
+                                let info = ConnInfo {
+                                    proxy_tlvs: a.tlvs,
+                                    ..Default::default()
+                                };
+                                (a.stream, a.client, a.local.unwrap_or(local), info)
+                            }
+                            None => return,
                         }
-                        None => return,
-                    },
+                    }
                 };
                 match tls {
-                    None => connection(stream, &d, src, local, Protocol::Tcp, limits, info).await,
+                    None => connection(stream, &d, src, local, Protocol::Tcp, limits, info, stopping).await,
                     Some(acc) => {
-                        if let Ok(Ok(s)) = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acc.accept(stream)).await {
-                            connection(s, &d, src, local, Protocol::Tls, limits, info).await;
+                        let handshake = tokio::select! {
+                            biased;
+                            () = &mut stopping => return,
+                            h = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acc.accept(stream)) => h,
+                        };
+                        if let Ok(Ok(s)) = handshake {
+                            connection(s, &d, src, local, Protocol::Tls, limits, info, stopping).await;
                         }
                     }
                 }
@@ -128,6 +152,7 @@ pub fn serve(
     set
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
     mut s: S,
     d: &Dispatcher,
@@ -136,6 +161,7 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
     protocol: Protocol,
     limits: Limits,
     info: ConnInfo,
+    mut stopping: Stopping,
 ) {
     let mut served: u64 = 0;
     loop {
@@ -144,14 +170,23 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
         }
         let wait = if served == 0 { limits.read } else { limits.idle };
         let mut len = [0u8; 2];
-        match tokio::time::timeout(wait, s.read_exact(&mut len)).await {
-            Ok(Ok(_)) => {}
-            _ => return,
-        }
-        let mut buf = vec![0u8; u16::from_be_bytes(len) as usize];
-        match tokio::time::timeout(limits.read, s.read_exact(&mut buf)).await {
-            Ok(Ok(_)) => {}
-            _ => return,
+        let mut buf = Vec::new();
+        // a stopping listener reads no more, like a read deadline in the past
+        let read = async {
+            tokio::time::timeout(wait, s.read_exact(&mut len)).await.ok()?.ok()?;
+            buf.resize(u16::from_be_bytes(len) as usize, 0);
+            tokio::time::timeout(limits.read, s.read_exact(&mut buf))
+                .await
+                .ok()?
+                .ok()
+        };
+        let read = tokio::select! {
+            biased;
+            () = &mut stopping => return,
+            r = read => r,
+        };
+        if read.is_none() {
+            return;
         }
         for wire in handle(d, &buf, src, local, protocol, info.clone()).await {
             let Ok(n) = u16::try_from(wire.len()) else {

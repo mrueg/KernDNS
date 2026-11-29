@@ -47,13 +47,14 @@ use kerndns_core::typify::{MAXIMUM_DEFAULT_TTL, minimal_ttl, typify};
 use kerndns_core::{Protocol, Request};
 use prometheus::CounterVec;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, Sleep};
 use tokio_rustls::TlsAcceptor;
 
 use crate::dispatch::{Dispatcher, encode};
+use crate::drain::{Drain, Stopping};
 use crate::unpack::unpack_request;
 
 pub const MIME: &str = "application/dns-message";
@@ -386,7 +387,10 @@ pub fn connection_limit(max: u64) -> Option<Arc<Semaphore>> {
     (max > 0).then(|| Arc::new(Semaphore::new(max.min(Semaphore::MAX_PERMITS as u64) as usize)))
 }
 
-/// Serve DoH on `listener` with `tls` (whose ALPN should offer h2 and http/1.1).
+/// Serve DoH on `listener` with `tls` (whose ALPN should offer h2 and
+/// http/1.1). Once `drain` stops, no more connections are accepted and open
+/// ones shut down gracefully (Go's `http.Server.Shutdown`): idle ones close,
+/// requests in flight are answered first.
 pub fn serve(
     listener: TcpListener,
     d: Dispatcher,
@@ -394,40 +398,73 @@ pub fn serve(
     tls: TlsAcceptor,
     s: Settings,
     proxy: Option<Arc<ProxyProtoConfig>>,
+    drain: Drain,
 ) -> JoinSet<()> {
     let limit = connection_limit(s.max_connections);
     let mut set = JoinSet::new();
     set.spawn(async move {
+        let mut stopping = drain.stopping();
         loop {
-            // like netutil.LimitListener: don't accept beyond the limit
-            let permit = match &limit {
-                Some(l) => Some(l.clone().acquire_owned().await.expect("never closed")),
-                None => None,
+            let accepted = tokio::select! {
+                biased;
+                () = &mut stopping => return,
+                a = accept(&listener, limit.as_ref()) => a,
             };
-            let Ok((stream, src)) = listener.accept().await else {
+            let Some((permit, stream, src)) = accepted else {
                 continue;
             };
             let (d, tls, proxy) = (d.clone(), tls.clone(), proxy.clone());
-            tokio::spawn(async move {
+            let mut stopping = drain.stopping();
+            drain.spawn(async move {
                 let _permit = permit;
-                let Some((stream, src)) = crate::proxyproto::maybe_accept(proxy.as_deref(), stream, src).await else {
-                    return;
+                let handshake = async {
+                    let (stream, src) = crate::proxyproto::maybe_accept(proxy.as_deref(), stream, src).await?;
+                    let conn = tokio::time::timeout(s.handshake_timeout(), tls.accept(stream))
+                        .await
+                        .ok()?
+                        .ok()?;
+                    Some((conn, src))
                 };
-                let Ok(Ok(conn)) = tokio::time::timeout(s.handshake_timeout(), tls.accept(stream)).await else {
+                let Some((conn, src)) = (tokio::select! {
+                    biased;
+                    () = &mut stopping => return,
+                    h = handshake => h,
+                }) else {
                     return;
                 };
                 let h2 = conn.get_ref().1.alpn_protocol() == Some(b"h2");
-                connection(conn, h2, d, src, local, s).await;
+                connection(conn, h2, d, src, local, s, stopping).await;
             });
         }
     });
     set
 }
 
+/// The next connection, within the connection limit (like
+/// netutil.LimitListener: don't accept beyond it).
+pub async fn accept(
+    listener: &TcpListener,
+    limit: Option<&Arc<Semaphore>>,
+) -> Option<(Option<OwnedSemaphorePermit>, TcpStream, SocketAddr)> {
+    let permit = match limit {
+        Some(l) => Some(l.clone().acquire_owned().await.expect("never closed")),
+        None => None,
+    };
+    let (stream, src) = listener.accept().await.ok()?;
+    Some((permit, stream, src))
+}
+
 /// Serve one connection after the TLS handshake: HTTP/2 if the client
 /// chose it by ALPN, else HTTP/1 (Go only speaks HTTP/2 after ALPN).
-async fn connection<S>(conn: S, h2: bool, d: Dispatcher, src: SocketAddr, local: SocketAddr, s: Settings)
-where
+async fn connection<S>(
+    conn: S,
+    h2: bool,
+    d: Dispatcher,
+    src: SocketAddr,
+    local: SocketAddr,
+    s: Settings,
+    stopping: Stopping,
+) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let deadlines = Arc::new(Mutex::new(Deadlines {
@@ -507,15 +544,20 @@ where
     }
     let conn = b.serve_connection(TokioIo::new(io), svc);
     tokio::pin!(conn);
-    if !h2 {
-        let _ = conn.await;
-        return;
-    }
+    let idle = async {
+        if h2 {
+            streams.idle(s.idle_timeout).await
+        } else {
+            std::future::pending().await
+        }
+    };
     tokio::select! {
         _ = conn.as_mut() => return,
-        () = streams.idle(s.idle_timeout) => {}
+        () = idle => {}
+        () = stopping => {}
     }
-    // idle: GOAWAY, then close
+    // idle or stopping: GOAWAY (HTTP/1: no keep-alive), then close once
+    // the requests in flight are answered
     conn.as_mut().graceful_shutdown();
     let _ = conn.await;
 }

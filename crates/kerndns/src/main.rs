@@ -369,9 +369,11 @@ async fn run(
     )
     .await;
     if stop == Stop::Upgraded {
-        // caddy's `Stop`: the servers only, no shutdown callbacks; the
-        // pidfile is the new process's now
-        inst.stop_servers().await;
+        // caddy's `Stop`: the servers only, gracefully (the queries in
+        // flight are answered, for up to 5s), no shutdown callbacks (no
+        // `health` lameduck) and no OnProcessExit; the pidfile is the new
+        // process's now
+        inst.stop_servers_gracefully(kerndns_server::GRACE_TIMEOUT).await;
         return ExitCode::SUCCESS;
     }
     if stop == Stop::Quit {

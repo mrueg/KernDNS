@@ -5,6 +5,7 @@ pub mod config;
 pub mod dispatch;
 pub mod doh;
 pub mod doh3;
+pub mod drain;
 pub mod grpc;
 pub mod proxyproto;
 pub mod quic;
@@ -114,6 +115,9 @@ struct Running {
     proxy: Option<Arc<kerndns_core::proxyproto::ProxyProtoConfig>>,
     /// Copies of the listening sockets, for an upgrade to hand over.
     fds: Vec<(SocketKind, OwnedFd)>,
+    transport: Transport,
+    /// For a graceful stop.
+    drain: drain::Drain,
 }
 
 impl Running {
@@ -121,6 +125,10 @@ impl Running {
         self.tasks.abort_all();
     }
 }
+
+/// How long a graceful stop waits for the queries in flight (CoreDNS's
+/// `graceTimeout`).
+pub const GRACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A running server: every listener of one Corefile.
 pub struct Instance {
@@ -392,10 +400,30 @@ impl Instance {
             .collect()
     }
 
-    /// Stop all listeners without the shutdown hooks, like caddy's
-    /// `Stop` after an upgrade: the new process serves from here on.
-    pub async fn stop_servers(&mut self) {
+    /// Stop all listeners gracefully without the shutdown hooks, like
+    /// caddy's `Stop` after an upgrade, when the new process serves from
+    /// here on: CoreDNS's `Server.Stop`. They stop reading from their
+    /// sockets (closing only this process's copies), and the queries in
+    /// flight are answered, for up to `limit`; open TCP and DoT
+    /// connections read no further queries, DoH and gRPC connections shut
+    /// down gracefully. DoQ and DoH3 endpoints close at once, as CoreDNS's
+    /// DoQ `Stop` closes its listener: the new process reads the same UDP
+    /// socket, so the old connections' packets wouldn't reliably arrive.
+    /// A DNS or DoT listener whose queries outlast `limit` is logged as
+    /// CoreDNS does (`Stopping dns://:53: context deadline exceeded`).
+    pub async fn stop_servers_gracefully(&mut self, limit: std::time::Duration) {
+        // all at once, so that none keeps reading while another drains
         for r in &mut self.running {
+            r.drain.stop();
+            if matches!(r.transport, Transport::Quic | Transport::Https3) {
+                r.shutdown().await;
+            }
+        }
+        let deadline = tokio::time::Instant::now() + limit;
+        for r in &mut self.running {
+            if !r.drain.wait_until(deadline).await && matches!(r.transport, Transport::Dns | Transport::Tls) {
+                kerndns_core::error!("Stopping {}: context deadline exceeded", r.info.label);
+            }
             r.shutdown().await;
         }
         self.running.clear();
@@ -498,6 +526,7 @@ async fn start_listener(l: &config::ListenerPlan) -> Result<Running, StartError>
             .map_err(|e| StartError::Other(e.to_string()))
     };
     let servers = tcp.len().max(1);
+    let drain = drain::Drain::default();
     let mut tasks = match l.transport {
         Transport::Dns => udp::serve(
             udp,
@@ -505,6 +534,7 @@ async fn start_listener(l: &config::ListenerPlan) -> Result<Running, StartError>
             any_local,
             l.udp_decorator.clone(),
             l.proxy_proto.clone().map(|p| Arc::new(proxyproto::UdpProxy::new(p))),
+            drain.clone(),
         ),
         Transport::Quic => {
             let s = quic::Settings::new(&l.limits, &conn);
@@ -535,8 +565,16 @@ async fn start_listener(l: &config::ListenerPlan) -> Result<Running, StartError>
     for t in tcp {
         let d = dispatcher.clone();
         let set = match l.transport {
-            Transport::Dns => tcp::serve(t, d, any_local, None, conn, l.proxy_proto.clone()),
-            Transport::Tls => tcp::serve(t, d, any_local, Some(tls(&[b"dot"])), conn, l.proxy_proto.clone()),
+            Transport::Dns => tcp::serve(t, d, any_local, None, conn, l.proxy_proto.clone(), drain.clone()),
+            Transport::Tls => tcp::serve(
+                t,
+                d,
+                any_local,
+                Some(tls(&[b"dot"])),
+                conn,
+                l.proxy_proto.clone(),
+                drain.clone(),
+            ),
             Transport::Https => doh::serve(
                 t,
                 d,
@@ -544,6 +582,7 @@ async fn start_listener(l: &config::ListenerPlan) -> Result<Running, StartError>
                 tls(&[b"h2", b"http/1.1"]),
                 doh::Settings::new(&l.limits, &conn),
                 l.proxy_proto.clone(),
+                drain.clone(),
             ),
             Transport::Grpc => {
                 let acc = l.tls.as_ref().map(|_| tls(&[b"h2"]));
@@ -554,6 +593,7 @@ async fn start_listener(l: &config::ListenerPlan) -> Result<Running, StartError>
                     acc,
                     grpc::Settings::new(&l.limits),
                     l.proxy_proto.clone(),
+                    drain.clone(),
                 )
             }
             Transport::Quic | Transport::Https3 => unreachable!("no TCP listener"),
@@ -574,6 +614,8 @@ async fn start_listener(l: &config::ListenerPlan) -> Result<Running, StartError>
         shed: l.udp_decorator.is_some(),
         proxy: l.proxy_proto.clone(),
         fds,
+        transport: l.transport,
+        drain,
     })
 }
 
