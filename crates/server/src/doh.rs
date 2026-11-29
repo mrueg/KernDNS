@@ -34,7 +34,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
@@ -235,6 +235,28 @@ enum Phase {
 struct Deadlines {
     phase: Phase,
     write: Option<Instant>,
+    /// The task whose read is pending, woken when the phase changes: its
+    /// read may have been polled before the new deadline existed, and
+    /// hyper doesn't read again on its own once the connection is idle.
+    reader: Option<Waker>,
+}
+
+impl Deadlines {
+    fn new(phase: Phase) -> Self {
+        Deadlines {
+            phase,
+            write: None,
+            reader: None,
+        }
+    }
+
+    /// Enter `phase`, so that a pending read picks up its deadline.
+    fn set_phase(&mut self, phase: Phase) {
+        self.phase = phase;
+        if let Some(w) = self.reader.take() {
+            w.wake();
+        }
+    }
 }
 
 /// A connection with Go-style read and write deadlines (HTTP/1 only;
@@ -296,7 +318,14 @@ impl<S: AsyncRead + Unpin> AsyncRead for Timed<S> {
             }
             Poll::Pending => match deadline {
                 Some(d) if expired(&mut this.read_sleep, d, cx) => Poll::Ready(Err(timed_out())),
-                _ => Poll::Pending,
+                _ => {
+                    let mut d = this.deadlines.lock().unwrap();
+                    match &mut d.reader {
+                        Some(w) => w.clone_from(cx.waker()),
+                        None => d.reader = Some(cx.waker().clone()),
+                    }
+                    Poll::Pending
+                }
             },
             r => r,
         }
@@ -467,14 +496,11 @@ async fn connection<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let deadlines = Arc::new(Mutex::new(Deadlines {
-        phase: if h2 {
-            Phase::Busy
-        } else {
-            Phase::Head(Instant::now() + s.read_timeout)
-        },
-        write: None,
-    }));
+    let deadlines = Arc::new(Mutex::new(Deadlines::new(if h2 {
+        Phase::Busy
+    } else {
+        Phase::Head(Instant::now() + s.read_timeout)
+    })));
     let streams = Streams::new();
     let io = Timed::new(conn, deadlines.clone(), s.read_timeout);
     let open = streams.clone();
@@ -491,7 +517,7 @@ async fn connection<S>(
                 Phase::Head(at) => at,
                 _ => now + s.read_timeout,
             };
-            dl.phase = Phase::Busy;
+            dl.set_phase(Phase::Busy);
             dl.write = Some(now + s.write_timeout);
             at
         };
@@ -530,7 +556,10 @@ async fn connection<S>(
             } else {
                 // a late answer fails at the connection's write deadline
                 let resp = answer.await;
-                deadlines.lock().unwrap().phase = Phase::Idle(Instant::now() + s.idle_timeout);
+                deadlines
+                    .lock()
+                    .unwrap()
+                    .set_phase(Phase::Idle(Instant::now() + s.idle_timeout));
                 Ok::<_, io::Error>(resp.map(Full::new))
             }
         }
@@ -560,4 +589,53 @@ async fn connection<S>(
     // the requests in flight are answered
     conn.as_mut().graceful_shutdown();
     let _ = conn.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    /// Records whether it was woken.
+    struct Flag(std::sync::atomic::AtomicBool);
+
+    impl std::task::Wake for Flag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// hyper may poll the read of a kept-alive connection while its
+    /// request is still being served (no deadline), and not again until
+    /// woken once the answer is written: going idle must still arm the
+    /// idle deadline.
+    #[tokio::test]
+    async fn idle_after_pending_read() {
+        let (_client, server) = tokio::io::duplex(64);
+        let deadlines = Arc::new(Mutex::new(Deadlines::new(Phase::Busy)));
+        let mut io = Timed::new(server, deadlines.clone(), Duration::from_secs(60));
+        let mut buf = [0u8; 16];
+        let mut read = std::pin::pin!(io.read(&mut buf));
+        let flag = Arc::new(Flag(false.into()));
+        let waker = Waker::from(flag.clone());
+        let mut poll = || read.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(poll().is_pending());
+        let t = Instant::now();
+        deadlines
+            .lock()
+            .unwrap()
+            .set_phase(Phase::Idle(t + Duration::from_millis(100)));
+        // poll only when woken, as hyper does
+        let r = loop {
+            assert!(t.elapsed() < Duration::from_secs(5), "the idle deadline was not armed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            if flag.0.swap(false, std::sync::atomic::Ordering::SeqCst)
+                && let Poll::Ready(r) = poll()
+            {
+                break r;
+            }
+        };
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(t.elapsed() >= Duration::from_millis(100));
+    }
 }
