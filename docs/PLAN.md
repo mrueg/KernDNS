@@ -258,8 +258,10 @@ reloads like the plain DNS ones:
   in gRPC error messages are worded by hickory rather than miekg/dns, HTTP/3
   doesn't announce datagram support, and when a DoQ request gets no answer
   KernDNS still ends the stream (CoreDNS leaves it open).
-- **Not yet:** settings changed by a reload (certificates, limits) don't apply
-  to listeners that are kept, as for DoT and DoH.
+- **Reload:** a listener kept across a reload serves with the new
+  configuration's settings (certificates, `https`/`https3`/`quic`/
+  `grpc_server` limits, `timeouts`), from the next connection on, as in
+  CoreDNS; see the `reload` row in the parity table.
 
 ### ACME certificates (`tls { acme ... }`)
 
@@ -451,9 +453,11 @@ More wave 5 ports:
   1024, oldest evicted, newest sent first) and one writer task; while a
   socket's stack is full its queries are dropped before the chain, counted
   in `coredns_shed_dropped_total{server, reason}`. The listener installs
-  the writer when it binds the socket (`UdpDecorator`, CoreDNS's
-  `UDPDecorateWriterFunc`), so adding or removing `shed` takes a restart
-  (a reload warns). Tokio has no equivalent of Go's per-socket write mutex
+  the writer when it starts serving a socket (`UdpDecorator`, CoreDNS's
+  `UDPDecorateWriterFunc`), again on every reload, so adding or removing
+  `shed` takes effect on reload as in CoreDNS; responses still queued in
+  the old writers are dropped, as the retiring instance's shutdown stops
+  them in CoreDNS. Tokio has no equivalent of Go's per-socket write mutex
   limit; the plugin bounds the same backlog.
 - `proxyproto`: PROXY v1/v2 headers parsed with go-proxyproto's rules and
   error messages (`kerndns_core::proxyproto`). UDP takes v2 headers in
@@ -465,8 +469,10 @@ More wave 5 ports:
   proxy. The client address plugins see is the header's source on
   `dns://`, `tls://`, `https://`, `grpc://`, `quic://` and `https3://`;
   `tlv_metadata` publishes `proxyproto/tlv` for `dns://`, `tls://`,
-  `quic://` and `https3://`. Settings are fixed when a listener starts
-  (a reload that changes them warns). Without `allow` every peer follows
+  `quic://` and `https3://`. A reload applies changed settings to the
+  next connection or datagram; adding `proxyproto` to a QUIC listener
+  that started without it takes a restart (its endpoint reads the socket
+  directly; a reload warns). Without `allow` every peer follows
   `default` (`ignore` unless set), so a bare `proxyproto` ignores headers;
   CoreDNS 1.15.0 used them from every peer (see the table below).
 - `on` (caddy's `onevent`): `startup` commands run after the server
@@ -530,7 +536,7 @@ option by option (README, `setup.go`) and in its handler with CoreDNS
 `nsid`, `on`, `quic`, `ready`, `root`, `secondary`, `shed`,
 `sign`, `siit`, `trace`, `transfer`, `whoami`. Deliberate differences
 described elsewhere in this plan (`pprof`'s Go profiles, `trace`'s B3
-headers, `on`'s hooks on reload, `shed` needing a restart, the `version`
+headers, `on`'s hooks on reload, the `version`
 strings) are not repeated.
 
 | Plugin | Gap | Status |
@@ -562,6 +568,7 @@ strings) are not repeated.
 | `reload` | the running hash was taken from a second parse of the Corefile and its imports after the instance had loaded its own, so an import changed in between was never reloaded | done: the hash is of the server blocks the instance loaded, at startup and after a reload (follows CoreDNS #8642, after v1.15.0) |
 | `reload` | `JITTER`: CoreDNS draws INTERVAL ± JITTER/2 once in setup (JITTER capped at INTERVAL/2, 0 disables it) and checks on a `time.Ticker` | done: the same draw; the check now runs on a ticker too, so SIGUSR1 and `-control` reloads don't push it back (KernDNS restarted the wait after every event); a successful reload starts a new one, as the new instance's hook does |
 | `reload`, SIGUSR1 | after a SIGUSR1 reload CoreDNS stops the `reload` check and logs no `Running configuration SHA512` line: caddy purges the event hooks before the restart (`sigtrap_posix.go`), so the new instance's startup event never reaches the plugin's hook | not done, deliberate: a CoreDNS bug; KernDNS keeps checking and logs the hash after SIGUSR1 as after any reload |
+| `reload`, SIGUSR1, `-control` | a listener kept across a reload (same address) kept the settings it started with: the `tls` certificate, key, CA and `client_auth`, the `https`, `https3`, `quic` and `grpc_server` limits, `timeouts`, `proxyproto`, `shed` and `multisocket` (the last three warned). caddy hands the sockets to the new instance's servers, built from the new Corefile, so the new settings apply to the next connection while the sockets stay open | done: on commit each kept listener's accept and receive loops are started again on the same sockets with the new settings (a QUIC endpoint gets the new server config, its PROXY reader the new settings), then the old loops stop; connections already open finish with the old settings, as in Go. A larger `multisocket` binds the extra sockets before the commit, a smaller one closes the extra ones. A failed reload leaves the old settings in force. Not applied: adding `proxyproto` to a QUIC listener that started without it (takes a restart, warns) |
 | `reload` | `coredns_reload_failed_total`, `coredns_reload_version_info{hash,value}`; a Corefile that failed to load isn't retried until it changes again | done |
 | `reload`, SIGUSR1, `-control` | a reload whose new configuration fails to start (a startup hook errors, a listener can't bind) kept the new configuration; caddy's `Instance.Restart` rolls back: the running configuration's `OnRestart` hooks, the new one's `OnStartup` hooks and binds, then on failure the old one's `OnRestartFailed` hooks, `[ERROR] Restart failed: ...` with the bare error (the deferred log sees it before `Restart` wraps it), then `[ERROR] SIGUSR1: starting with listener file descriptors: ...` or `plugin/reload`'s message with the wrapped error and `coredns_reload_failed_total`; on success the old one's `OnShutdown` hooks | done (`Controller::on_restart`/`on_restart_failed`; `health`, `ready`, `prometheus` and `dnstap`'s listener stop on restart and start again when it fails). The old listeners answer throughout. Unlike caddy, the discarded configuration's shutdown hooks run, and its readiness checks and `reload` interval are replaced by the old ones; `dnstap`'s outgoing connection is closed by the old configuration's shutdown, not on restart, so it isn't lost on a failed reload. Go plugins in the bridge get no restart hooks |
 | `log` | `{>opcode}` is the number, as in CoreDNS (KernDNS printed `QUERY`); `class` filters classify with `response.Typify`/`Classify` (NOERROR without SOA is success, NXDOMAIN with answers an error, ...); `log/type` and `log/class` metadata; `unknown property` error | done |

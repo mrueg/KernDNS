@@ -86,7 +86,7 @@ impl From<&kerndns_core::plugin::ConnLimits> for Limits {
 /// (like miekg/dns's shutdown, which sets their read deadline to the past):
 /// those being answered finish, then the connection closes.
 pub fn serve(
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
     dispatcher: Dispatcher,
     local: SocketAddr,
     tls: Option<TlsAcceptor>,

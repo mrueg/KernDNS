@@ -303,7 +303,7 @@ async fn query(d: &Dispatcher, src: SocketAddr, local: SocketAddr, raw: &[u8]) -
 /// gracefully (grpc-go's `GracefulStop`): GOAWAY, then close once the calls
 /// in flight are answered.
 pub fn serve(
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
     d: Dispatcher,
     local: SocketAddr,
     tls: Option<TlsAcceptor>,

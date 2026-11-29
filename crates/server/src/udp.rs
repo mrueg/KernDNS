@@ -66,7 +66,7 @@ pub fn bind_reuseport(addr: SocketAddr, n: usize) -> std::io::Result<Vec<UdpSock
 /// With a `decorator` (`shed`), each socket's responses go through the
 /// writer it installs instead of straight to the socket.
 pub fn serve(
-    socks: Vec<UdpSocket>,
+    socks: Vec<Arc<UdpSocket>>,
     dispatcher: Dispatcher,
     local: SocketAddr,
     decorator: Option<Arc<dyn UdpDecorator>>,
@@ -75,7 +75,6 @@ pub fn serve(
 ) -> JoinSet<()> {
     let mut set = JoinSet::new();
     for sock in socks {
-        let sock = Arc::new(sock);
         let d = dispatcher.clone();
         let proxy = proxy.clone();
         let writer = decorator.as_ref().map(|dec| {

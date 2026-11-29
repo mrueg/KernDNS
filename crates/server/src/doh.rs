@@ -392,7 +392,7 @@ pub fn connection_limit(max: u64) -> Option<Arc<Semaphore>> {
 /// ones shut down gracefully (Go's `http.Server.Shutdown`): idle ones close,
 /// requests in flight are answered first.
 pub fn serve(
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
     d: Dispatcher,
     local: SocketAddr,
     tls: TlsAcceptor,

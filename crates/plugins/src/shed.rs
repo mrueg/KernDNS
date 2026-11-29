@@ -15,9 +15,9 @@
 //! CoreDNS added this to keep Go's per-socket write mutex from overflowing
 //! (a runtime panic). Tokio has no such limit, but the plugin bounds the
 //! same thing: work admitted for a socket that can't send it fast enough.
-//! The listener installs the writer when it binds the socket (CoreDNS's
-//! `UDPDecorateWriterFunc`), so adding or removing `shed` takes effect at
-//! a restart, not on reload.
+//! The listener installs the writer when it starts serving the socket
+//! (CoreDNS's `UDPDecorateWriterFunc`), again on every reload, so adding
+//! or removing `shed` takes effect on reload.
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
