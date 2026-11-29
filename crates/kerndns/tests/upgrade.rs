@@ -1,6 +1,7 @@
 //! SIGUSR2: caddy's in-place binary upgrade. A new process with the same
 //! arguments takes over the listening sockets and the pidfile, then the
-//! old one exits; queries are answered throughout. The new process gets
+//! old one stops gracefully and exits; queries are answered throughout,
+//! including those the old process was still answering (for up to 5s). The new process gets
 //! the running Corefile from the old one, not from disk. If it fails to
 //! start, the old process keeps serving. Runs the binary (a copy, which
 //! the test replaces with a broken one).
@@ -19,9 +20,46 @@ fn free_port() -> u16 {
 
 /// A whoami query for `example.org.` with id `id`.
 fn query(id: u16) -> Vec<u8> {
+    query_for(id, b"\x07example\x03org\x00")
+}
+
+/// An A query for the wire name `name` with id `id`.
+fn query_for(id: u16, name: &[u8]) -> Vec<u8> {
     let mut q = vec![(id >> 8) as u8, id as u8, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-    q.extend_from_slice(b"\x07example\x03org\x00\x00\x01\x00\x01");
+    q.extend_from_slice(name);
+    q.extend_from_slice(b"\x00\x01\x00\x01");
     q
+}
+
+/// A query for `slow.`, which `erratic` answers after 3s.
+const SLOW: &[u8] = b"\x04slow\x00";
+/// A query for `stuck.`, which `erratic` answers after 30s: longer than
+/// the old process waits.
+const STUCK: &[u8] = b"\x05stuck\x00";
+
+/// Whether `buf` is a NOERROR answer with id `id`.
+fn answers(buf: &[u8], id: u16) -> bool {
+    buf.len() > 4 && buf[..2] == id.to_be_bytes() && buf[3] & 0x0f == 0
+}
+
+/// A TCP connection with a query of `name` written to it.
+fn tcp_send(port: u16, id: u16, name: &[u8]) -> TcpStream {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let q = query_for(id, name);
+    let mut msg = (q.len() as u16).to_be_bytes().to_vec();
+    msg.extend_from_slice(&q);
+    s.write_all(&msg).unwrap();
+    s
+}
+
+/// The next length-framed message on `s`, `None` at EOF or on a timeout.
+fn tcp_recv(s: &mut TcpStream, timeout: Duration) -> Option<Vec<u8>> {
+    s.set_read_timeout(Some(timeout)).unwrap();
+    let mut len = [0u8; 2];
+    s.read_exact(&mut len).ok()?;
+    let mut buf = vec![0u8; u16::from_be_bytes(len) as usize];
+    s.read_exact(&mut buf).ok()?;
+    Some(buf)
 }
 
 /// Whether the server answers a UDP query with NOERROR.
@@ -148,7 +186,11 @@ fn sigusr2_upgrade() {
     std::fs::write(
         &corefile,
         format!(
-            ".:{dns} {{\n bind 127.0.0.1\n health 127.0.0.1:{health}\n whoami\n}}\n\
+            // a lameduck that the upgrade must not wait for: caddy runs no
+            // shutdown callbacks then
+            ".:{dns} {{\n bind 127.0.0.1\n health 127.0.0.1:{health} {{\n  lameduck 8s\n }}\n whoami\n}}\n\
+             slow.:{dns} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 3s\n }}\n}}\n\
+             stuck.:{dns} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 30s\n }}\n}}\n\
              tls://.:{dot} {{\n bind 127.0.0.1\n tls {tls}/cert.pem {tls}/key.pem\n whoami\n}}\n"
         ),
     )
@@ -196,24 +238,76 @@ fn sigusr2_upgrade() {
     };
     std::thread::sleep(Duration::from_millis(200));
 
+    // queries the old process is still answering when the new one takes
+    // over: over UDP, and over TCP on a connection that then reads no more;
+    // an idle connection; and a query that takes longer than it waits
+    let slow_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    slow_udp.send_to(&query_for(7, SLOW), ("127.0.0.1", dns)).unwrap();
+    let stuck_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    stuck_udp.send_to(&query_for(8, STUCK), ("127.0.0.1", dns)).unwrap();
+    let mut slow_tcp = tcp_send(dns, 9, SLOW);
+    let mut idle_tcp = TcpStream::connect(("127.0.0.1", dns)).unwrap();
+    // the old process has read them before the new one shares the sockets
+    std::thread::sleep(Duration::from_millis(300));
+
     let old_sockets = sockets(old.id());
     // the new process runs the Corefile the old one serves, not this one
     std::fs::write(&corefile, "this is { not a Corefile\n").unwrap();
     signal(old.id(), "-USR2");
     let start = Instant::now();
+    let slow = {
+        let log = log.clone();
+        std::thread::spawn(move || {
+            slow_udp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut buf = [0u8; 512];
+            let n = slow_udp.recv(&mut buf).unwrap_or(0);
+            assert!(answers(&buf[..n], 7), "slow UDP query unanswered");
+            let tcp = tcp_recv(&mut slow_tcp, Duration::from_secs(10)).expect("slow TCP query unanswered");
+            assert!(answers(&tcp, 9));
+            // answered by the old process after the new one took over
+            let text = std::fs::read_to_string(&log).unwrap();
+            assert!(text.contains("[INFO] Upgrade finished\n"), "{text}");
+            // the connection is closed after the query in flight, not read
+            // further: a query written now gets no answer
+            let q = query_for(10, b"\x07example\x03org\x00");
+            let mut msg = (q.len() as u16).to_be_bytes().to_vec();
+            msg.extend_from_slice(&q);
+            let _ = slow_tcp.write_all(&msg);
+            assert!(tcp_recv(&mut slow_tcp, Duration::from_secs(10)).is_none());
+        })
+    };
+    // the idle connection is closed at once
+    let mut b = [0u8; 2];
+    idle_tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert!(matches!(idle_tcp.read(&mut b), Ok(0)), "idle TCP connection still open");
     let status = loop {
         if let Some(st) = old.try_wait().unwrap() {
             break st;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(15),
+            start.elapsed() < Duration::from_secs(20),
             "old process still running:\n{}",
             std::fs::read_to_string(&log).unwrap()
         );
         std::thread::sleep(Duration::from_millis(20));
     };
+    let exited = start.elapsed();
     let text = std::fs::read_to_string(&log).unwrap();
     assert_eq!(status.code(), Some(0), "{text}");
+    slow.join().unwrap();
+    // the stuck query is given 5s: logged as CoreDNS does, and unanswered;
+    // the lameduck didn't run
+    assert!(exited >= Duration::from_secs(5), "old process exited after {exited:?}");
+    assert!(exited < Duration::from_secs(12), "old process exited after {exited:?}");
+    assert!(
+        text.contains(&format!(
+            "[ERROR] Stopping dns://127.0.0.1:{dns}: context deadline exceeded\n"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("lameduck"), "{text}");
+    stuck_udp.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    assert!(stuck_udp.recv(&mut [0u8; 512]).is_err(), "stuck query answered");
     let new = read_pid(&pidfile).expect("pidfile");
     assert_ne!(new, old.id(), "{text}");
     cleanup.1.push(new);
@@ -252,7 +346,7 @@ fn sigusr2_upgrade() {
 
     // the new process shuts down as any other
     signal(new, "-TERM");
-    wait_for("the new process to remove its pidfile", &log, 10, || !pidfile.exists());
+    wait_for("the new process to remove its pidfile", &log, 20, || !pidfile.exists());
     drop(cleanup);
     let _ = std::fs::remove_dir_all(&dir);
 }

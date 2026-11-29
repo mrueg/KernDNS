@@ -36,6 +36,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::dispatch::Dispatcher;
 use crate::doh::connection_limit;
+use crate::drain::{Drain, Stopping};
 use crate::unpack::unpack_request;
 
 pub use kerndns_core::protobuf::{decode_packet, encode_packet};
@@ -297,7 +298,10 @@ async fn query(d: &Dispatcher, src: SocketAddr, local: SocketAddr, raw: &[u8]) -
     }
 }
 
-/// Serve DNS over gRPC on `listener`, over TLS if `tls` is given.
+/// Serve DNS over gRPC on `listener`, over TLS if `tls` is given. Once
+/// `drain` stops, no more connections are accepted and open ones stop
+/// gracefully (grpc-go's `GracefulStop`): GOAWAY, then close once the calls
+/// in flight are answered.
 pub fn serve(
     listener: TcpListener,
     d: Dispatcher,
@@ -305,33 +309,44 @@ pub fn serve(
     tls: Option<TlsAcceptor>,
     s: Settings,
     proxy: Option<Arc<ProxyProtoConfig>>,
+    drain: Drain,
 ) -> JoinSet<()> {
     let limit = connection_limit(s.max_connections);
     let mut set = JoinSet::new();
     set.spawn(async move {
+        let mut stopping = drain.stopping();
         loop {
-            // like netutil.LimitListener: don't accept beyond the limit
-            let permit = match &limit {
-                Some(l) => Some(l.clone().acquire_owned().await.expect("never closed")),
-                None => None,
+            let accepted = tokio::select! {
+                biased;
+                () = &mut stopping => return,
+                a = crate::doh::accept(&listener, limit.as_ref()) => a,
             };
-            let Ok((stream, src)) = listener.accept().await else {
+            let Some((permit, stream, src)) = accepted else {
                 continue;
             };
             let _ = stream.set_nodelay(true);
             let (d, tls, proxy) = (d.clone(), tls.clone(), proxy.clone());
-            tokio::spawn(async move {
+            let mut stopping = drain.stopping();
+            drain.spawn(async move {
                 let _permit = permit;
-                let Some((stream, src)) = crate::proxyproto::maybe_accept(proxy.as_deref(), stream, src).await else {
+                let accepted = tokio::select! {
+                    biased;
+                    () = &mut stopping => return,
+                    a = crate::proxyproto::maybe_accept(proxy.as_deref(), stream, src) => a,
+                };
+                let Some((stream, src)) = accepted else {
                     return;
                 };
                 match tls {
-                    None => connection(stream, d, src, local, s).await,
+                    None => connection(stream, d, src, local, s, stopping).await,
                     Some(acc) => {
-                        if let Ok(Ok(st)) =
-                            tokio::time::timeout(std::time::Duration::from_secs(120), acc.accept(stream)).await
-                        {
-                            connection(st, d, src, local, s).await;
+                        let handshake = tokio::select! {
+                            biased;
+                            () = &mut stopping => return,
+                            h = tokio::time::timeout(std::time::Duration::from_secs(120), acc.accept(stream)) => h,
+                        };
+                        if let Ok(Ok(st)) = handshake {
+                            connection(st, d, src, local, s, stopping).await;
                         }
                     }
                 }
@@ -341,7 +356,7 @@ pub fn serve(
     set
 }
 
-async fn connection<S>(io: S, d: Dispatcher, src: SocketAddr, local: SocketAddr, s: Settings)
+async fn connection<S>(io: S, d: Dispatcher, src: SocketAddr, local: SocketAddr, s: Settings, stopping: Stopping)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -355,7 +370,14 @@ where
         0 => u32::MAX,
         n => n.min(u32::MAX as u64) as u32,
     });
-    let _ = b.serve_connection(TokioIo::new(io), svc).await;
+    let conn = b.serve_connection(TokioIo::new(io), svc);
+    tokio::pin!(conn);
+    tokio::select! {
+        _ = conn.as_mut() => return,
+        () = stopping => {}
+    }
+    conn.as_mut().graceful_shutdown();
+    let _ = conn.await;
 }
 
 #[cfg(test)]

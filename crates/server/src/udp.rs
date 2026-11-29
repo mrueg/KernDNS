@@ -31,6 +31,7 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinSet;
 
 use crate::dispatch::{Dispatcher, encode};
+use crate::drain::Drain;
 use crate::proxyproto::UdpProxy;
 
 /// Bind `n` UDP sockets to `addr` with `SO_REUSEPORT`. With port 0 the
@@ -60,15 +61,17 @@ pub fn bind_reuseport(addr: SocketAddr, n: usize) -> std::io::Result<Vec<UdpSock
     Ok(socks)
 }
 
-/// Serve `socks` until the returned tasks are aborted. With a
-/// `decorator` (`shed`), each socket's responses go through the writer it
-/// installs instead of straight to the socket.
+/// Serve `socks` until the returned tasks are aborted, or until `drain`
+/// stops, when the receive loops end and the requests in flight finish.
+/// With a `decorator` (`shed`), each socket's responses go through the
+/// writer it installs instead of straight to the socket.
 pub fn serve(
     socks: Vec<UdpSocket>,
     dispatcher: Dispatcher,
     local: SocketAddr,
     decorator: Option<Arc<dyn UdpDecorator>>,
     proxy: Option<Arc<UdpProxy>>,
+    drain: Drain,
 ) -> JoinSet<()> {
     let mut set = JoinSet::new();
     for sock in socks {
@@ -82,16 +85,23 @@ pub fn serve(
         });
         // wildcard address: read each packet's destination
         let dst_info = pktinfo::enable(&sock);
+        let drain = drain.clone();
         set.spawn(async move {
             let mut buf = vec![0u8; 65535];
             // a packet already read while checking for a backlog
             let mut queued = None;
+            let mut stopping = drain.stopping();
             loop {
                 let (n, src, info) = match queued.take() {
                     Some(x) => x,
-                    None => match recv(&sock, &mut buf, dst_info).await {
-                        Ok(x) => x,
-                        Err(_) => continue,
+                    None => tokio::select! {
+                        biased;
+                        // stop reading: the socket is someone else's now
+                        () = &mut stopping => return,
+                        r = recv(&sock, &mut buf, dst_info) => match r {
+                            Ok(x) => x,
+                            Err(_) => continue,
+                        },
                     },
                 };
                 let local = info.map_or(local, |i| i.local(local.port()));
@@ -128,12 +138,17 @@ pub fn serve(
                 });
                 // More packets waiting: give this one a task of its own so
                 // idle workers can take it. Otherwise answer it right here.
-                match try_recv(&sock, &mut buf, dst_info) {
-                    Ok(next) => {
+                let next = if drain.is_stopping() {
+                    None
+                } else {
+                    try_recv(&sock, &mut buf, dst_info).ok()
+                };
+                match next {
+                    Some(next) => {
                         queued = Some(next);
-                        tokio::spawn(fut);
+                        drain.spawn(fut);
                     }
-                    Err(_) => run_or_spawn(fut).await,
+                    None => run_or_spawn(fut, &drain).await,
                 }
             }
         });
@@ -168,17 +183,18 @@ fn try_recv(
 }
 
 /// Run one request's future on the receive loop and spawn it as a task of
-/// its own only if it has to wait (an upstream, a timer, a lock).
+/// its own (that `drain` waits for) only if it has to wait (an upstream, a
+/// timer, a lock).
 ///
 /// Most chains answer without waiting (whoami, cache hits, file, hosts):
 /// they then cost no task (allocation, scheduling, moving the request's
 /// future into it) and no hand-off to another worker thread. A panic is
 /// contained like in a spawned task: the request is dropped and the
 /// receive loop goes on.
-async fn run_or_spawn(mut fut: Pin<Box<dyn Future<Output = ()> + Send>>) {
+async fn run_or_spawn(mut fut: Pin<Box<dyn Future<Output = ()> + Send>>, drain: &Drain) {
     let polled = std::future::poll_fn(|cx| Poll::Ready(catch_unwind(AssertUnwindSafe(|| fut.as_mut().poll(cx))))).await;
     if let Ok(Poll::Pending) = polled {
-        tokio::spawn(fut);
+        drain.spawn(fut);
     }
 }
 
@@ -239,23 +255,30 @@ mod tests {
 
     #[tokio::test]
     async fn run_or_spawn_runs_inline_spawns_waiting_and_contains_panics() {
+        let drain = Drain::default();
         let done = Arc::new(AtomicUsize::new(0));
 
         // ready at once: done before run_or_spawn returns
         let d = done.clone();
-        run_or_spawn(Box::pin(async move {
-            d.fetch_add(1, Ordering::SeqCst);
-        }))
+        run_or_spawn(
+            Box::pin(async move {
+                d.fetch_add(1, Ordering::SeqCst);
+            }),
+            &drain,
+        )
         .await;
         assert_eq!(done.load(Ordering::SeqCst), 1);
 
         // has to wait: finishes later in a task of its own
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let d = done.clone();
-        run_or_spawn(Box::pin(async move {
-            let _ = rx.await;
-            d.fetch_add(1, Ordering::SeqCst);
-        }))
+        run_or_spawn(
+            Box::pin(async move {
+                let _ = rx.await;
+                d.fetch_add(1, Ordering::SeqCst);
+            }),
+            &drain,
+        )
         .await;
         assert_eq!(done.load(Ordering::SeqCst), 1);
         tx.send(()).unwrap();
@@ -268,6 +291,6 @@ mod tests {
         assert_eq!(done.load(Ordering::SeqCst), 2);
 
         // a panic is contained, like in a spawned task
-        run_or_spawn(Box::pin(async { panic!("plugin bug") })).await;
+        run_or_spawn(Box::pin(async { panic!("plugin bug") }), &drain).await;
     }
 }
