@@ -19,13 +19,7 @@ use kerndns_core::{readiness, reload};
 use kerndns_server::{Instance, Options, StartError, load};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+use kerndns_testutil::free_port;
 
 /// The rcode for `whoami.example.org. A` over UDP, or `None` on timeout.
 async fn rcode(port: u16, id: u16) -> Option<ResponseCode> {
@@ -100,15 +94,17 @@ impl Hammer {
 async fn failed_reload_rolls_back_to_running_config() {
     let registry = kerndns_plugins::registry();
     let opts = Options::default();
-    let (dns, dns2) = (free_port(), free_port());
-    let (health, ready, prom) = (free_port(), free_port(), free_port());
+    let dns2 = free_port();
 
-    // the running configuration: answers whoami.example.org
-    let running = format!(
-        ".:{dns} {{\n bind 127.0.0.1\n reload 2s 0s\n ready 127.0.0.1:{ready}\n health 127.0.0.1:{health}\n prometheus 127.0.0.1:{prom}\n whoami\n}}\n"
-    );
-    let plan = load(&running, "Corefile", &registry, &opts).unwrap();
-    let mut inst = Instance::start_plan(plan).await.unwrap();
+    // the running configuration: answers whoami.example.org; on fresh
+    // ports while one was taken
+    let (mut inst, [dns, health, ready, prom]) = kerndns_testutil::retry_async(async |[dns, health, ready, prom]| {
+        let running = format!(
+            ".:{dns} {{\n bind 127.0.0.1\n reload 2s 0s\n ready 127.0.0.1:{ready}\n health 127.0.0.1:{health}\n prometheus 127.0.0.1:{prom}\n whoami\n}}\n"
+        );
+        Instance::start_plan(load(&running, "Corefile", &registry, &opts).unwrap()).await
+    })
+    .await;
     assert_eq!(rcode(dns, 1).await, Some(ResponseCode::NoError));
     assert_eq!(http_status(health, "/health").await, Some(200));
     assert_eq!(http_status(ready, "/ready").await, Some(200));

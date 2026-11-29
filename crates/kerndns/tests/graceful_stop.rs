@@ -12,17 +12,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-/// A port free for UDP and TCP.
-fn free_port() -> u16 {
-    loop {
-        let u = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let port = u.local_addr().unwrap().port();
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
-}
-
 /// The tests run one at a time: the client sockets of one would take
 /// ports the other picked for its server.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -103,7 +92,19 @@ struct Server {
 }
 
 impl Server {
-    fn start(dir: &Path, corefile: &str, port: u16) -> Self {
+    /// Start the binary on two fresh ports, again on new ones while one
+    /// was taken: `corefile` makes the Corefile of them and names the
+    /// port whose startup line to wait for.
+    fn start(dir: &Path, corefile: impl Fn(u16, u16) -> (String, u16)) -> (Self, u16, u16) {
+        let (s, [a, b]) = kerndns_testutil::retry(|[a, b]| {
+            let (text, port) = corefile(a, b);
+            Self::try_start(dir, &text, port)
+        });
+        (s, a, b)
+    }
+
+    /// Start the binary, `Err` with its log if it exits first.
+    fn try_start(dir: &Path, corefile: &str, port: u16) -> Result<Self, String> {
         let path = dir.join("Corefile");
         std::fs::write(&path, corefile).unwrap();
         let log = dir.join("out.log");
@@ -121,8 +122,19 @@ impl Server {
             log,
             corefile: path,
         };
-        s.wait_for("startup", 10, |s| s.log().contains(&format!(":{port} on 127.0.0.1")));
-        s
+        let start = Instant::now();
+        while !s.log().contains(&format!(":{port} on 127.0.0.1")) {
+            if let Ok(Some(st)) = s.child.try_wait() {
+                return Err(format!("exited ({st}) waiting for startup:\n{}", s.log()));
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for startup:\n{}",
+                s.log()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(s)
     }
 
     fn log(&self) -> String {
@@ -198,8 +210,7 @@ fn corefile(port: u16, health: u16) -> String {
 fn sigterm_answers_queries_in_flight() {
     let _serial = serial();
     let dir = case_dir("term");
-    let (dns, health) = (free_port(), free_port());
-    let mut s = Server::start(&dir, &corefile(dns, health), dns);
+    let (mut s, dns, _) = Server::start(&dir, |dns, health| (corefile(dns, health), dns));
     assert!(udp_ok(dns, 1));
 
     let slow_udp = udp_send(dns, 7, SLOW);
@@ -266,8 +277,7 @@ fn sigint_does_not_wait_for_queries_in_flight() {
     // caddy exits after the shutdown callbacks on SIGINT, without
     // stopping the servers
     let dir = case_dir("int");
-    let (dns, health) = (free_port(), free_port());
-    let mut s = Server::start(&dir, &corefile(dns, health), dns);
+    let (mut s, dns, _) = Server::start(&dir, |dns, health| (corefile(dns, health), dns));
     let stuck = udp_send(dns, 8, STUCK);
     std::thread::sleep(Duration::from_millis(300));
     s.signal("-INT");
@@ -293,8 +303,7 @@ fn sigint_during_sigterm_stop_exits() {
     // a SIGINT once the SIGTERM callbacks ran: caddy's SIGINT handler
     // finds them done and exits 0 at once, without the rest of the stop
     let dir = case_dir("term-int");
-    let (dns, health) = (free_port(), free_port());
-    let mut s = Server::start(&dir, &corefile(dns, health), dns);
+    let (mut s, dns, _) = Server::start(&dir, |dns, health| (corefile(dns, health), dns));
     let _stuck = udp_send(dns, 8, STUCK);
     std::thread::sleep(Duration::from_millis(300));
     s.signal("-TERM");
@@ -321,13 +330,15 @@ fn sigint_during_sigterm_stop_exits() {
 fn reload_stops_removed_listener_gracefully() {
     let _serial = serial();
     let dir = case_dir("reload");
-    let (dns, gone) = (free_port(), free_port());
-    let kept = format!(".:{dns} {{\n bind 127.0.0.1\n whoami\n}}\n");
-    let removed = format!(
-        "slow.:{gone} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 3s\n }}\n}}\n\
-         stuck.:{gone} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 30s\n }}\n}}\n"
-    );
-    let mut s = Server::start(&dir, &format!("{kept}{removed}"), gone);
+    let kept = |dns: u16| format!(".:{dns} {{\n bind 127.0.0.1\n whoami\n}}\n");
+    let (mut s, dns, gone) = Server::start(&dir, |dns, gone| {
+        let removed = format!(
+            "slow.:{gone} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 3s\n }}\n}}\n\
+             stuck.:{gone} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 30s\n }}\n}}\n"
+        );
+        (format!("{}{removed}", kept(dns)), gone)
+    });
+    let kept = kept(dns);
     assert!(udp_ok(dns, 1));
 
     let slow_udp = udp_send(gone, 7, SLOW);

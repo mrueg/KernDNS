@@ -5,15 +5,11 @@
 //! startup errors are one `FATAL` record on stderr.
 
 use std::io::Write;
-use std::net::{TcpListener, UdpSocket};
+use std::net::UdpSocket;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
 
 /// `whoami.example.org. A` over UDP; whether an answer came back.
 fn query(port: u16) -> bool {
@@ -31,7 +27,7 @@ fn query(port: u16) -> bool {
 }
 
 /// Run the binary with `args` and `stdin`, on a server let it answer one
-/// query and stop it with SIGINT.
+/// query and stop it with SIGINT (unless it exits first).
 fn run(args: &[&str], stdin: &str, serve: Option<u16>) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_kerndns"))
         .args(args)
@@ -44,6 +40,9 @@ fn run(args: &[&str], stdin: &str, serve: Option<u16>) -> Output {
     if let Some(port) = serve {
         let start = Instant::now();
         while !query(port) {
+            if child.try_wait().unwrap().is_some() {
+                return child.wait_with_output().unwrap();
+            }
             assert!(start.elapsed() < Duration::from_secs(20), "server did not answer");
         }
         let ok = Command::new("kill")
@@ -76,10 +75,23 @@ fn corefile(port: u16) -> String {
     format!(".:{port} {{\n    bind 127.0.0.1\n    log . \"{{name}} {{rcode}}\"\n    whoami\n}}\n")
 }
 
+/// [`run`] with `args` on a server for [`corefile`] on stdin, on a fresh
+/// port while the one picked was taken; the output and the port.
+fn serve(args: &[&str]) -> (Output, u16) {
+    let (out, [port]) = kerndns_testutil::retry(|[port]| {
+        let out = run(args, &corefile(port), Some(port));
+        let err = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() && kerndns_testutil::addr_in_use(&err) {
+            return Err(err.into_owned());
+        }
+        Ok(out)
+    });
+    (out, port)
+}
+
 #[test]
 fn json_records() {
-    let port = free_port();
-    let out = run(&["-log-format=json", "-conf", "stdin"], &corefile(port), Some(port));
+    let (out, port) = serve(&["-log-format=json", "-conf", "stdin"]);
     assert!(out.status.success(), "{out:?}");
     assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
     let recs = records(&out.stdout);
@@ -152,12 +164,7 @@ fn json_records() {
 
 #[test]
 fn quiet_has_no_startup_records() {
-    let port = free_port();
-    let out = run(
-        &["-log-format=json", "-quiet", "-conf=stdin"],
-        &corefile(port),
-        Some(port),
-    );
+    let (out, _) = serve(&["-log-format=json", "-quiet", "-conf=stdin"]);
     assert!(out.status.success(), "{out:?}");
     let recs = records(&out.stdout);
     assert!(!recs.iter().any(|r| r["msg"].as_str().unwrap().contains("KernDNS-")));
@@ -171,8 +178,7 @@ fn quiet_has_no_startup_records() {
 
 #[test]
 fn text_is_the_default() {
-    let port = free_port();
-    let out = run(&["-conf=stdin"], &corefile(port), Some(port));
+    let (out, port) = serve(&["-conf=stdin"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("[INFO] whoami.example.org. NOERROR\n"), "{stdout}");
     assert!(stdout.contains(&format!(".:{port} on 127.0.0.1\n")), "{stdout}");

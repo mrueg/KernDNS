@@ -28,6 +28,7 @@ h3.workspace = true
 h3-quinn.workspace = true
 
 [dev-dependencies]
+kerndns-testutil.workspace = true
 hyper = { workspace = true, features = ["client", "http2"] }
 rustls-pki-types.workspace = true
 kerndns-plugins.workspace = true

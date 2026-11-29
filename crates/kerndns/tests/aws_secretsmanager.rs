@@ -92,10 +92,6 @@ fn spawn(bin: &str, endpoint: &str, corefile: &str) -> Child {
     child
 }
 
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 /// `example.org. DNSKEY` with the DO bit, over UDP.
 fn query_dnskey(port: u16) -> Option<Message> {
     let mut q = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1];
@@ -125,22 +121,24 @@ fn secret_response() -> String {
 }
 
 fn signs_with_secret(bin: &str) {
-    let (endpoint, seen) = mock(200, secret_response());
-    let port = free_port();
-    let corefile = format!(
-        "example.org:{port} {{\n bind 127.0.0.1\n dnssec {{\n  key aws_secretsmanager dnssec-key\n }}\n whoami\n}}\n"
-    );
-    let mut child = spawn(bin, &endpoint, &corefile);
-    let start = Instant::now();
-    let m = loop {
-        if let Some(m) = query_dnskey(port) {
-            break m;
+    // on a fresh port (and mock) while the one picked was taken
+    let ((m, mut child, seen), _) = kerndns_testutil::retry(|[port]| {
+        let (endpoint, seen) = mock(200, secret_response());
+        let corefile = format!(
+            "example.org:{port} {{\n bind 127.0.0.1\n dnssec {{\n  key aws_secretsmanager dnssec-key\n }}\n whoami\n}}\n"
+        );
+        let mut child = spawn(bin, &endpoint, &corefile);
+        let start = Instant::now();
+        loop {
+            if let Some(m) = query_dnskey(port) {
+                return Ok((m, child, seen));
+            }
+            if let Ok(Some(_)) = child.try_wait() {
+                return Err(format!("exited: {:?}", child.wait_with_output()));
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "server did not answer");
         }
-        if let Ok(Some(_)) = child.try_wait() {
-            panic!("exited: {:?}", child.wait_with_output());
-        }
-        assert!(start.elapsed() < Duration::from_secs(20), "server did not answer");
-    };
+    });
     let _ = child.kill();
     let _ = child.wait();
 
@@ -184,7 +182,7 @@ fn missing_secret_is_fatal(bin: &str) {
         r#"{"__type":"ResourceNotFoundException","Message":"Secrets Manager can't find the specified secret."}"#
             .to_string(),
     );
-    let port = free_port();
+    let port = kerndns_testutil::free_port();
     let corefile =
         format!("example.org:{port} {{\n bind 127.0.0.1\n dnssec {{\n  key aws_secretsmanager nothere\n }}\n}}\n");
     let out = spawn(bin, &endpoint, &corefile).wait_with_output().unwrap();

@@ -25,11 +25,7 @@ fn run(bin: &str) {
     // a plain listener (no SO_REUSEPORT), so health's bind fails
     let busy = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = busy.local_addr().unwrap().port();
-    let dns = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let dns = kerndns_testutil::free_port();
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("startup-failure-{port}"));
     std::fs::create_dir_all(&dir).unwrap();
     let corefile = dir.join("Corefile");

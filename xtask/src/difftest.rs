@@ -30,26 +30,10 @@ impl Drop for Server {
     }
 }
 
-/// A port that is free for both UDP and TCP (servers bind both).
-fn free_port() -> Result<u16> {
-    for _ in 0..100 {
-        let port = UdpSocket::bind("127.0.0.1:0")?.local_addr()?.port();
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return Ok(port);
-        }
-    }
-    bail!("no port free for both UDP and TCP")
-}
-
-/// Two different free ports.
+/// Two different ports free for both UDP and TCP (servers bind both).
 fn two_ports() -> Result<(u16, u16)> {
-    let a = free_port()?;
-    loop {
-        let b = free_port()?;
-        if b != a {
-            return Ok((a, b));
-        }
-    }
+    let [a, b] = kerndns_testutil::free_ports();
+    Ok((a, b))
 }
 
 /// A minimal query for `. SOA`; any answer means the server is up.

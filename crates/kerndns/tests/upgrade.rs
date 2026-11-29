@@ -14,10 +14,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 /// A whoami query for `example.org.` with id `id`.
 fn query(id: u16) -> Vec<u8> {
     query_for(id, b"\x07example\x03org\x00")
@@ -180,37 +176,45 @@ fn sigusr2_upgrade() {
     std::fs::create_dir_all(&dir).unwrap();
     let bin = dir.join("kerndns");
     std::fs::copy(env!("CARGO_BIN_EXE_kerndns"), &bin).unwrap();
-    let (dns, dot, health) = (free_port(), free_port(), free_port());
     let tls = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/shared/tls");
     let corefile = dir.join("Corefile");
-    std::fs::write(
-        &corefile,
-        format!(
-            // a lameduck that the upgrade must not wait for: caddy runs no
-            // shutdown callbacks then
-            ".:{dns} {{\n bind 127.0.0.1\n health 127.0.0.1:{health} {{\n  lameduck 8s\n }}\n whoami\n}}\n\
-             slow.:{dns} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 3s\n }}\n}}\n\
-             stuck.:{dns} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 30s\n }}\n}}\n\
-             tls://.:{dot} {{\n bind 127.0.0.1\n tls {tls}/cert.pem {tls}/key.pem\n whoami\n}}\n"
-        ),
-    )
-    .unwrap();
     let log = dir.join("out.log");
     let pidfile = dir.join("pid");
-    let out = std::fs::File::create(&log).unwrap();
-    let mut old = Command::new(&bin)
-        .arg("-conf")
-        .arg(&corefile)
-        .arg("-pidfile")
-        .arg(&pidfile)
-        .stdout(out.try_clone().unwrap())
-        .stderr(out)
-        .stdin(Stdio::null())
-        .spawn()
+    // on fresh ports while one was taken
+    let ((mut old, mut cleanup), [dns, dot, health]) = kerndns_testutil::retry(|[dns, dot, health]| {
+        std::fs::write(
+            &corefile,
+            format!(
+                // a lameduck that the upgrade must not wait for: caddy runs no
+                // shutdown callbacks then
+                ".:{dns} {{\n bind 127.0.0.1\n health 127.0.0.1:{health} {{\n  lameduck 8s\n }}\n whoami\n}}\n\
+                 slow.:{dns} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 3s\n }}\n}}\n\
+                 stuck.:{dns} {{\n bind 127.0.0.1\n erratic {{\n  delay 1 30s\n }}\n}}\n\
+                 tls://.:{dot} {{\n bind 127.0.0.1\n tls {tls}/cert.pem {tls}/key.pem\n whoami\n}}\n"
+            ),
+        )
         .unwrap();
-    let mut cleanup = Cleanup(pidfile.clone(), vec![old.id()]);
-    wait_for("startup", &log, 10, || {
-        read_pid(&pidfile) == Some(old.id()) && udp_ok(dns, 1)
+        let out = std::fs::File::create(&log).unwrap();
+        let mut old = Command::new(&bin)
+            .arg("-conf")
+            .arg(&corefile)
+            .arg("-pidfile")
+            .arg(&pidfile)
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let cleanup = Cleanup(pidfile.clone(), vec![old.id()]);
+        let mut exited = false;
+        wait_for("startup", &log, 10, || {
+            exited = old.try_wait().unwrap().is_some();
+            exited || (read_pid(&pidfile) == Some(old.id()) && udp_ok(dns, 1))
+        });
+        if exited {
+            return Err(std::fs::read_to_string(&log).unwrap_or_default());
+        }
+        Ok((old, cleanup))
     });
     assert!(tcp_ok(dns, 2) && health_ok(health));
 

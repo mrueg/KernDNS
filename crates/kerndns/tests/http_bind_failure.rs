@@ -11,10 +11,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-fn free_udp_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 /// One `whoami.example.org. A` query; the response's rcode.
 fn query(port: u16) -> Option<u8> {
     let s = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -71,49 +67,65 @@ fn run(bin: &str) {
     let metrics = TcpListener::bind("127.0.0.1:0").unwrap();
     let ready = TcpListener::bind("127.0.0.1:0").unwrap();
     let (mport, rport) = (metrics.local_addr().unwrap().port(), ready.local_addr().unwrap().port());
-    let dns = free_udp_port();
 
-    // two blocks with the same addresses share one listener: one log line
-    let block = |zone: &str| {
-        format!(
-            "{zone}:{dns} {{\n bind 127.0.0.1\n prometheus 127.0.0.1:{mport}\n ready 127.0.0.1:{rport}\n whoami\n}}\n"
-        )
-    };
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("http-bind-failure-{dns}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let corefile = dir.join("Corefile");
-    std::fs::write(&corefile, block(".") + &block("example.org")).unwrap();
+    // on a fresh DNS port while the one picked was taken
+    let ((mut child, out), [dns]) = kerndns_testutil::retry(|[dns]| {
+        // two blocks with the same addresses share one listener: one log line
+        let block = |zone: &str| {
+            format!(
+                "{zone}:{dns} {{\n bind 127.0.0.1\n prometheus 127.0.0.1:{mport}\n ready 127.0.0.1:{rport}\n whoami\n}}\n"
+            )
+        };
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("http-bind-failure-{dns}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let corefile = dir.join("Corefile");
+        std::fs::write(&corefile, block(".") + &block("example.org")).unwrap();
 
-    let mut child = Command::new(bin)
-        .arg("-conf")
-        .arg(&corefile)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let out = Arc::new(Mutex::new(String::new()));
-    for pipe in [
-        Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
-        Box::new(child.stderr.take().unwrap()),
-    ] {
-        let out = out.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                let mut o = out.lock().unwrap();
-                o.push_str(&line);
-                o.push('\n');
-            }
+        let mut child = Command::new(bin)
+            .arg("-conf")
+            .arg(&corefile)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = Arc::new(Mutex::new(String::new()));
+        for pipe in [
+            Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
+            Box::new(child.stderr.take().unwrap()),
+        ] {
+            let out = out.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                    let mut o = out.lock().unwrap();
+                    o.push_str(&line);
+                    o.push('\n');
+                }
+            });
+        }
+        let mut child = Kill(child);
+        let mut exited = None;
+        wait_for("DNS", || {
+            exited = child.0.try_wait().unwrap();
+            exited.is_some() || query(dns) == Some(0)
         });
-    }
-    let mut child = Kill(child);
+        if let Some(status) = exited {
+            // the lines about the DNS port: the metrics address is taken
+            // on purpose
+            let _ = child.0.wait();
+            std::thread::sleep(Duration::from_millis(100));
+            let log = out.lock().unwrap().clone();
+            let dns_lines: Vec<&str> = log.lines().filter(|l| l.contains(&format!(":{dns}"))).collect();
+            let dns_lines = dns_lines.join("\n");
+            assert!(
+                kerndns_testutil::addr_in_use(&dns_lines),
+                "kerndns exited ({status}):\n{log}"
+            );
+            return Err(dns_lines);
+        }
+        Ok((child, out))
+    });
     let log = || out.lock().unwrap().clone();
 
-    wait_for("DNS", || {
-        if let Ok(Some(status)) = child.0.try_wait() {
-            panic!("kerndns exited ({status}):\n{}", log());
-        }
-        query(dns) == Some(0)
-    });
     let want =
         format!("[ERROR] Failed to start metrics handler: listen tcp 127.0.0.1:{mport}: bind: address already in use");
     let got = log();
