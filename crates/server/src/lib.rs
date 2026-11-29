@@ -292,6 +292,32 @@ impl Running {
         // read throughout
         std::mem::replace(&mut self.tasks, tasks).abort_all();
     }
+
+    /// Begin a graceful stop, as miekg/dns's `ShutdownContext`: take no
+    /// more work and close the listening sockets (this process's copies),
+    /// so new connections are refused rather than left in the backlog.
+    /// DoQ and DoH3 endpoints close at once, connections included.
+    async fn begin_stop(&mut self) {
+        self.drain.stop();
+        if matches!(self.transport, Transport::Quic | Transport::Https3) {
+            self.shutdown().await;
+        }
+        // the loops drop their references as they stop; tasks answering a
+        // UDP query keep theirs until the answer is sent
+        self.udp.clear();
+        self.tcp.clear();
+        self.quic = None;
+    }
+
+    /// Wait until `deadline` for the work in flight, then stop. A DNS or
+    /// DoT listener whose queries outlast it is logged as CoreDNS's
+    /// `Server.Stop` error is by caddy.
+    async fn finish_stop(&mut self, deadline: tokio::time::Instant) {
+        if !self.drain.wait_until(deadline).await && matches!(self.transport, Transport::Dns | Transport::Tls) {
+            kerndns_core::error!("Stopping {}: context deadline exceeded", self.info.label);
+        }
+        self.shutdown().await;
+    }
 }
 
 /// How long a graceful stop waits for the queries in flight (CoreDNS's
@@ -385,9 +411,9 @@ impl Instance {
     /// 3. on success, kept listeners serve the new plugin chains and
     ///    settings (certificates, limits, timeouts, PROXY protocol,
     ///    `shed`, `multisocket`) from the next connection on, listeners
-    ///    no longer configured are closed and the old configuration's
-    ///    shutdown hooks run (`OnShutdown`); its final-shutdown hooks
-    ///    never do.
+    ///    no longer configured stop gracefully (the queries in flight are
+    ///    answered, for up to 5s), then the old configuration's shutdown
+    ///    hooks run (`OnShutdown`); its final-shutdown hooks never do.
     ///
     /// If a restart hook, a startup hook or a bind fails, the old
     /// configuration keeps serving: the new one's shutdown hooks run (to
@@ -488,7 +514,8 @@ impl Instance {
     }
 
     /// Serve `plan`'s listeners: kept ones get the new chains and
-    /// settings (`rearm`), `fresh` ones join, the rest are closed.
+    /// settings (`rearm`), `fresh` ones join, the rest stop gracefully
+    /// (see [`Self::stop_servers_gracefully`]).
     async fn switch(
         &mut self,
         plan: &[config::ListenerPlan],
@@ -497,6 +524,7 @@ impl Instance {
     ) {
         let old = std::mem::take(&mut self.running);
         let mut keep: Vec<Running> = Vec::new();
+        let mut gone: Vec<Running> = Vec::new();
         for mut r in old {
             match plan.iter().find(|l| l.label() == r.info.label) {
                 Some(l) => {
@@ -508,9 +536,7 @@ impl Instance {
                     r.info.zones = l.zones.iter().map(|(z, _)| z.clone()).collect();
                     keep.push(r);
                 }
-                None => {
-                    r.shutdown().await;
-                }
+                None => gone.push(r),
             }
         }
         // keep Corefile order
@@ -530,6 +556,10 @@ impl Instance {
         for r in &self.running {
             r.handle.open();
         }
+        // caddy's `Restart` then stops the old instance's servers
+        // gracefully, before the old shutdown hooks run; for a listener no
+        // longer configured that is the end of it
+        stop_gracefully(&mut gone, GRACE_TIMEOUT).await;
     }
 
     /// Run the event hooks for `event`, like caddy's `EmitEvent`: one
@@ -563,47 +593,57 @@ impl Instance {
         out
     }
 
-    /// Stop all listeners gracefully without the shutdown hooks, like
-    /// caddy's `Stop` after an upgrade, when the new process serves from
-    /// here on: CoreDNS's `Server.Stop`. They stop reading from their
-    /// sockets (closing only this process's copies), and the queries in
-    /// flight are answered, for up to `limit`; open TCP and DoT
-    /// connections read no further queries, DoH and gRPC connections shut
-    /// down gracefully. DoQ and DoH3 endpoints close at once, as CoreDNS's
-    /// DoQ `Stop` closes its listener: the new process reads the same UDP
+    /// Stop all listeners gracefully without the shutdown hooks: caddy's
+    /// `Instance.Stop`, which runs CoreDNS's `Server.Stop` for each. After
+    /// an upgrade the new process serves from here on; on SIGTERM the
+    /// shutdown hooks ran before (see [`Self::shutdown_callbacks`]). The
+    /// listeners stop reading from their sockets (closing only this
+    /// process's copies), and the queries in flight are answered, for up
+    /// to `limit`; open TCP and DoT connections read no further queries,
+    /// DoH and gRPC connections shut down gracefully. DoQ and DoH3
+    /// endpoints close at once, as CoreDNS's DoQ `Stop` closes its
+    /// listener: after an upgrade the new process reads the same UDP
     /// socket, so the old connections' packets wouldn't reliably arrive.
     /// A DNS or DoT listener whose queries outlast `limit` is logged as
     /// CoreDNS does (`Stopping dns://:53: context deadline exceeded`).
     pub async fn stop_servers_gracefully(&mut self, limit: std::time::Duration) {
-        // all at once, so that none keeps reading while another drains
-        for r in &mut self.running {
-            r.drain.stop();
-            if matches!(r.transport, Transport::Quic | Transport::Https3) {
-                r.shutdown().await;
-            }
-        }
-        let deadline = tokio::time::Instant::now() + limit;
-        for r in &mut self.running {
-            if !r.drain.wait_until(deadline).await && matches!(r.transport, Transport::Dns | Transport::Tls) {
-                kerndns_core::error!("Stopping {}: context deadline exceeded", r.info.label);
-            }
-            r.shutdown().await;
-        }
-        self.running.clear();
+        stop_gracefully(&mut self.running, limit).await;
     }
 
-    /// Run the shutdown hooks, then stop all listeners. Hooks run first so
-    /// that e.g. `health`'s lameduck period keeps serving queries, as in
-    /// CoreDNS. They may block, so they run on the blocking pool.
-    pub async fn stop(&mut self) {
+    /// Run the shutdown hooks, as caddy's `executeShutdownCallbacks` on
+    /// SIGTERM and SIGINT, while the listeners keep serving (`health`'s
+    /// lameduck period). They may block, so they run on the blocking pool.
+    /// The final-shutdown hooks run first, so that `forward` still has its
+    /// upstreams during the lameduck period.
+    pub async fn shutdown_callbacks(&mut self) {
         for (_, hook) in self.final_hooks.drain(..).chain(self.shutdown_hooks.drain(..)) {
             let _ = tokio::task::spawn_blocking(hook).await;
         }
+    }
+
+    /// Run the shutdown hooks, then stop all listeners at once, dropping
+    /// the queries in flight: SIGINT, where caddy exits after the
+    /// shutdown callbacks without stopping the servers.
+    pub async fn stop(&mut self) {
+        self.shutdown_callbacks().await;
         for r in &mut self.running {
             r.shutdown().await;
         }
         self.running.clear();
     }
+}
+
+/// Stop `running` gracefully: see [`Instance::stop_servers_gracefully`].
+async fn stop_gracefully(running: &mut Vec<Running>, limit: std::time::Duration) {
+    // all at once, so that none keeps reading while another drains
+    for r in running.iter_mut() {
+        r.begin_stop().await;
+    }
+    let deadline = tokio::time::Instant::now() + limit;
+    for r in running.iter_mut() {
+        r.finish_stop(deadline).await;
+    }
+    running.clear();
 }
 
 fn check_transports(listeners: &[config::ListenerPlan]) -> Result<(), StartError> {

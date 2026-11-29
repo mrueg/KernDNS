@@ -382,12 +382,23 @@ async fn run(
         std::process::exit(0);
     }
     // signals while the servers shut down: a second SIGINT force quits
-    tokio::spawn(sig.while_stopping(stop));
+    let (callbacks_done, done) = tokio::sync::watch::channel(false);
+    tokio::spawn(sig.while_stopping(stop, done));
     // caddy's ShutdownEvent comes before the shutdown callbacks
     inst.emit(kerndns_core::Event::Shutdown).await;
-    inst.stop().await;
+    // the shutdown callbacks (the `health` lameduck), while the servers
+    // still serve
+    inst.shutdown_callbacks().await;
+    let _ = callbacks_done.send(true);
+    // OnProcessExit (on SIGINT also before the callbacks)
     if let Some(pidfile) = &flags.pidfile {
         let _ = std::fs::remove_file(pidfile);
+    }
+    if stop == Stop::Term {
+        // caddy's `Stop`: the servers stop gracefully, answering the
+        // queries in flight for up to 5s. On SIGINT caddy exits without
+        // stopping them: the queries in flight are dropped.
+        inst.stop_servers_gracefully(kerndns_server::GRACE_TIMEOUT).await;
     }
     ExitCode::SUCCESS
 }
@@ -708,8 +719,12 @@ impl Signals {
 
     /// Handle signals while the servers shut down after SIGTERM or
     /// SIGINT: SIGQUIT exits at once, a second SIGINT force quits (status
-    /// 2), others are logged as caddy does but don't hurry the shutdown.
-    async fn while_stopping(mut self, stop: Stop) {
+    /// 2). A first SIGINT after SIGTERM exits with status 0 once the
+    /// shutdown callbacks are done (`callbacks_done`), cutting the
+    /// graceful stop short, as caddy's SIGINT handler does when it finds
+    /// the callbacks already run. Others are logged as caddy does but
+    /// don't hurry the shutdown.
+    async fn while_stopping(mut self, stop: Stop, callbacks_done: tokio::sync::watch::Receiver<bool>) {
         let mut ints = u32::from(stop == Stop::Int);
         loop {
             tokio::select! {
@@ -722,6 +737,11 @@ impl Signals {
                     ints += 1;
                     kerndns_core::info!("SIGINT: Shutting down");
                     self.process_exit();
+                    let mut done = callbacks_done.clone();
+                    tokio::spawn(async move {
+                        let _ = done.wait_for(|d| *d).await;
+                        std::process::exit(0);
+                    });
                 }
                 _ = self.term.recv() => {
                     kerndns_core::info!("SIGTERM: Shutting down servers then terminating");
