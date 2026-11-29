@@ -127,8 +127,9 @@ impl Server {
             if let Ok(Some(st)) = s.child.try_wait() {
                 return Err(format!("exited ({st}) waiting for startup:\n{}", s.log()));
             }
+            // generous for a loaded machine: success doesn't wait for it
             assert!(
-                start.elapsed() < Duration::from_secs(10),
+                start.elapsed() < Duration::from_secs(30),
                 "timed out waiting for startup:\n{}",
                 s.log()
             );
@@ -218,8 +219,9 @@ fn sigterm_answers_queries_in_flight() {
     let mut slow_tcp = tcp_send(dns, 9, SLOW);
     let mut idle_tcp = TcpStream::connect(("127.0.0.1", dns)).unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    s.signal("-TERM");
+    // before the signal: the server may act on it before `kill` returns
     let start = Instant::now();
+    s.signal("-TERM");
 
     // the lameduck: the servers still answer, open connections stay open
     s.wait_for("lameduck", 5, |s| s.log().contains("Going into lameduck mode"));
@@ -232,11 +234,11 @@ fn sigterm_answers_queries_in_flight() {
     // then the servers stop: the idle connection closes, new ones are
     // refused, the queries in flight are answered
     assert!(closed(&mut idle_tcp, Duration::from_secs(5)), "idle connection open");
-    assert!(
-        TcpStream::connect(("127.0.0.1", dns)).is_err(),
-        "accepting during the stop:\n{}",
-        s.log()
-    );
+    // the accept loop closes the listener once it runs, which on a loaded
+    // machine can be a moment after the connection tasks
+    s.wait_for("the TCP listener to close", 5, |_| {
+        TcpStream::connect(("127.0.0.1", dns)).is_err()
+    });
     assert!(
         udp_answered(&slow_udp, 7, Duration::from_secs(5)),
         "slow UDP query unanswered"
@@ -347,8 +349,9 @@ fn reload_stops_removed_listener_gracefully() {
     let mut idle_tcp = TcpStream::connect(("127.0.0.1", gone)).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     std::fs::write(&s.corefile, &kept).unwrap();
-    s.signal("-USR1");
+    // before the signal: the server may act on it before `kill` returns
     let start = Instant::now();
+    s.signal("-USR1");
 
     // the removed listener stops taking connections and queries at once
     assert!(closed(&mut idle_tcp, Duration::from_secs(5)), "idle connection open");

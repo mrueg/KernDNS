@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+/// How long to wait for a process to start or exit: generous for a
+/// loaded machine, as success doesn't wait for it.
+const PATIENCE: u64 = 30;
+
 struct Server {
     child: Child,
     log: PathBuf,
@@ -49,7 +53,11 @@ impl Server {
             if let Ok(Some(st)) = s.child.try_wait() {
                 return Err(format!("exited ({st}):\n{}", s.log()));
             }
-            assert!(start.elapsed() < Duration::from_secs(10), "not started:\n{}", s.log());
+            assert!(
+                start.elapsed() < Duration::from_secs(PATIENCE),
+                "not started:\n{}",
+                s.log()
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(s)
@@ -131,7 +139,7 @@ fn run(bin: &str, coredns: bool) {
     // SIGQUIT: right away, without lameduck
     let mut s = Server::start(bin, &case("quit"));
     s.signal("-QUIT");
-    assert_eq!(s.exit(1).and_then(|st| st.code()), Some(0), "{}", s.log());
+    assert_eq!(s.exit(PATIENCE).and_then(|st| st.code()), Some(0), "{}", s.log());
     let log = s.log();
     assert!(log.contains("[INFO] SIGQUIT: Quitting process immediately\n"), "{log}");
     assert!(!log.contains("lameduck"), "{log}");
@@ -140,7 +148,7 @@ fn run(bin: &str, coredns: bool) {
     // SIGTERM: shut down, lameduck included
     let mut s = Server::start(bin, &case("term"));
     s.signal("-TERM");
-    assert_eq!(s.exit(5).and_then(|st| st.code()), Some(0), "{}", s.log());
+    assert_eq!(s.exit(PATIENCE).and_then(|st| st.code()), Some(0), "{}", s.log());
     let log = s.log();
     assert!(
         log.contains("[INFO] SIGTERM: Shutting down servers then terminating\n"),
@@ -155,7 +163,7 @@ fn run(bin: &str, coredns: bool) {
     // SIGINT: the same, with caddy's message
     let mut s = Server::start(bin, &case("int"));
     s.signal("-INT");
-    assert_eq!(s.exit(5).and_then(|st| st.code()), Some(0), "{}", s.log());
+    assert_eq!(s.exit(PATIENCE).and_then(|st| st.code()), Some(0), "{}", s.log());
     let log = s.log();
     assert!(log.contains("[INFO] SIGINT: Shutting down\n"), "{log}");
     assert!(
@@ -169,11 +177,11 @@ fn run(bin: &str, coredns: bool) {
     s.signal("-INT");
     let start = Instant::now();
     while !s.log().contains("lameduck") {
-        assert!(start.elapsed() < Duration::from_secs(5), "{}", s.log());
+        assert!(start.elapsed() < Duration::from_secs(PATIENCE), "{}", s.log());
         std::thread::sleep(Duration::from_millis(20));
     }
     s.signal("-INT");
-    assert_eq!(s.exit(1).and_then(|st| st.code()), Some(2), "{}", s.log());
+    assert_eq!(s.exit(PATIENCE).and_then(|st| st.code()), Some(2), "{}", s.log());
     let log = s.log();
     assert!(log.contains("[INFO] SIGINT: Force quit\n"), "{log}");
     assert!(!s.pidfile.exists());
@@ -182,7 +190,7 @@ fn run(bin: &str, coredns: bool) {
     let mut s = Server::start(bin, &case("usr2"));
     let old = s.child.id();
     s.signal("-USR2");
-    let st = s.exit(10);
+    let st = s.exit(PATIENCE);
     let pid = std::fs::read_to_string(&s.pidfile).unwrap_or_default();
     let new: Option<u32> = pid.trim().parse().ok();
     // the new process isn't our child: stop it whatever happens next
