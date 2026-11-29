@@ -27,16 +27,18 @@ updates:
 
   # go/bridge embeds CoreDNS plugins; github.com/coredns/coredns comes from
   # the third_party/coredns submodule (a replace), so it is bumped with the
-  # submodule, not here
+  # submodule, not here; go/exprcases uses the expr-lang CoreDNS pins
   - package-ecosystem: gomod
     directories:
       - /go/bridge
       - /go/difftest
+      - /go/exprcases
       - /go/signref
     schedule:
       interval: weekly
     ignore:
       - dependency-name: github.com/coredns/coredns
+      - dependency-name: github.com/expr-lang/expr
     groups:
       go-minor-patch:
         update-types: [minor, patch]
