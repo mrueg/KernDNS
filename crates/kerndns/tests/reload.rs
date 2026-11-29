@@ -10,8 +10,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// RCODE of `whoami.example.org. A` over UDP, `None` on timeout.
+/// How long to wait for an answer, or for something to happen: generous
+/// for a loaded machine, as success doesn't wait for it.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// RCODE of `whoami.example.org. A` over UDP, `None` on a timeout far
+/// beyond what a loaded machine delays an answer.
 fn rcode(port: u16) -> Option<u8> {
+    rcode_within(port, Duration::from_secs(10))
+}
+
+/// RCODE of `whoami.example.org. A` over UDP, `None` after `timeout`.
+fn rcode_within(port: u16, timeout: Duration) -> Option<u8> {
     let mut q = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
     for label in ["whoami", "example", "org"] {
         q.push(label.len() as u8);
@@ -19,7 +29,7 @@ fn rcode(port: u16) -> Option<u8> {
     }
     q.extend_from_slice(&[0, 0, 1, 0, 1]);
     let s = UdpSocket::bind("127.0.0.1:0").unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    s.set_read_timeout(Some(timeout)).unwrap();
     s.send_to(&q, ("127.0.0.1", port)).unwrap();
     let mut buf = [0u8; 4096];
     let n = s.recv(&mut buf).ok()?;
@@ -30,7 +40,7 @@ fn rcode(port: u16) -> Option<u8> {
 /// Body of `GET path`, `None` if nothing listens.
 fn http_get(port: u16, path: &str) -> Option<String> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write!(s, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").ok()?;
     let mut out = String::new();
     s.read_to_string(&mut out).ok()?;
@@ -47,7 +57,7 @@ fn metric(port: u16, prefix: &str) -> Option<f64> {
 }
 
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + PATIENCE;
     while !f() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(50));
@@ -110,7 +120,8 @@ fn failed_reload_keeps_running_config() {
         let mut exited = false;
         wait_for("the server", || {
             exited = srv.child.try_wait().unwrap().is_some();
-            exited || rcode(dns) == Some(0)
+            // not listening yet: no answer, try again
+            exited || rcode_within(dns, Duration::from_secs(1)) == Some(0)
         });
         if exited {
             return Err(srv.log());
