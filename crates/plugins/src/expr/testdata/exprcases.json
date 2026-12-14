@@ -262,18 +262,18 @@
    "type": "func() string",
    "value": {
     "kind": "func",
-    "other": "func() string 0xa88d00"
+    "other": "func() string 0xa88c40"
    },
-   "str": "0xa88d00"
+   "str": "0xa88c40"
   },
   {
    "expr": "name",
    "type": "func() string",
    "value": {
     "kind": "func",
-    "other": "func() string 0xa88d40"
+    "other": "func() string 0xa88c80"
    },
-   "str": "0xa88d40"
+   "str": "0xa88c80"
   },
   {
    "expr": "nope()",
@@ -354,7 +354,7 @@
       },
       {
        "kind": "func",
-       "other": "func() int 0xa88f20"
+       "other": "func() int 0xa88e60"
       }
      ],
      [
@@ -363,7 +363,7 @@
       },
       {
        "kind": "func",
-       "other": "func() string 0xa88d80"
+       "other": "func() string 0xa88cc0"
       }
      ],
      [
@@ -372,7 +372,7 @@
       },
       {
        "kind": "func",
-       "other": "func() string 0xa88e40"
+       "other": "func() string 0xa88d80"
       }
      ],
      [
@@ -381,7 +381,7 @@
       },
       {
        "kind": "func",
-       "other": "func() bool 0xa88ec0"
+       "other": "func() bool 0xa88e00"
       }
      ],
      [
@@ -390,7 +390,7 @@
       },
       {
        "kind": "func",
-       "other": "func() int 0xa88b60"
+       "other": "func() int 0xa88aa0"
       }
      ],
      [
@@ -399,7 +399,7 @@
       },
       {
        "kind": "func",
-       "other": "func(string, string) (bool, error) 0xa88c00"
+       "other": "func(string, string) (bool, error) 0xa88b40"
       }
      ],
      [
@@ -408,7 +408,7 @@
       },
       {
        "kind": "func",
-       "other": "func(string) string 0xa88b80"
+       "other": "func(string) string 0xa88ac0"
       }
      ],
      [
@@ -417,7 +417,7 @@
       },
       {
        "kind": "func",
-       "other": "func() string 0xa88d40"
+       "other": "func() string 0xa88c80"
       }
      ],
      [
@@ -426,7 +426,7 @@
       },
       {
        "kind": "func",
-       "other": "func() int 0xa88b40"
+       "other": "func() int 0xa88a80"
       }
      ],
      [
@@ -435,7 +435,7 @@
       },
       {
        "kind": "func",
-       "other": "func() string 0xa88e80"
+       "other": "func() string 0xa88dc0"
       }
      ],
      [
@@ -444,7 +444,7 @@
       },
       {
        "kind": "func",
-       "other": "func() string 0xa88dc0"
+       "other": "func() string 0xa88d00"
       }
      ],
      [
@@ -453,7 +453,7 @@
       },
       {
        "kind": "func",
-       "other": "func() string 0xa88f60"
+       "other": "func() string 0xa88ea0"
       }
      ],
      [
@@ -462,7 +462,7 @@
       },
       {
        "kind": "func",
-       "other": "func() string 0xa88fa0"
+       "other": "func() string 0xa88ee0"
       }
      ],
      [
@@ -471,7 +471,7 @@
       },
       {
        "kind": "func",
-       "other": "func() int 0xa88e00"
+       "other": "func() int 0xa88d40"
       }
      ],
      [
@@ -480,13 +480,13 @@
       },
       {
        "kind": "func",
-       "other": "func() string 0xa88d00"
+       "other": "func() string 0xa88c40"
       }
      ]
     ],
     "type": "map[string]interface {}"
    },
-   "str": "map[bufsize:0xa88f20 class:0xa88d80 client_ip:0xa88e40 do:0xa88ec0 id:0xa88b60 incidr:0xa88c00 metadata:0xa88b80 name:0xa88d40 opcode:0xa88b40 port:0xa88e80 proto:0xa88dc0 server_ip:0xa88f60 server_port:0xa88fa0 size:0xa88e00 type:0xa88d00]"
+   "str": "map[bufsize:0xa88e60 class:0xa88cc0 client_ip:0xa88d80 do:0xa88e00 id:0xa88aa0 incidr:0xa88b40 metadata:0xa88ac0 name:0xa88c80 opcode:0xa88a80 port:0xa88dc0 proto:0xa88d00 server_ip:0xa88ea0 server_port:0xa88ee0 size:0xa88d40 type:0xa88c40]"
   },
   {
    "expr": "$env.name()",
@@ -3760,7 +3760,7 @@
    "str": "{}"
   },
   {
-   "expr": "toJSON(now().Month())",
+   "expr": "toJSON(date('2024-11-02').Month())",
    "type": "string",
    "value": {
     "str": "11"

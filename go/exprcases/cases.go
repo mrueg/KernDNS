@@ -152,7 +152,7 @@ var cases = join(
 		"toJSON('a\"b\\\\c\\n')", "toJSON('\\u2028')", "toJSON([1, 'a', nil, true])", "toJSON([])", "toJSON({})",
 		"toJSON({b: 1, a: [1, {c: nil}]})", "toJSON(nil)", "toJSON(b'ab')", "toJSON(1/0)", "toJSON(0/0.0)",
 		"toJSON(fromPairs([[1, 2]]))", "toJSON(groupBy([1], #))", "toJSON(duration('1s'))",
-		"toJSON(date('2024-01-02'))", "toJSON(timezone('UTC'))", "toJSON(now().Month())",
+		"toJSON(date('2024-01-02'))", "toJSON(timezone('UTC'))", "toJSON(date('2024-11-02').Month())",
 		"fromJSON('{\"a\": [1, 2.5, \"x\", null, true]}')", "fromJSON('1')", "fromJSON('\"x\"')",
 		"fromJSON('null')", "fromJSON('[]')", "fromJSON('{')", "fromJSON('1 2')", "fromJSON(' {} ')",
 		"fromJSON('{\"a\": 1, \"a\": 2}')", "fromJSON('12345678901234567890')", "fromJSON('1e400')",
